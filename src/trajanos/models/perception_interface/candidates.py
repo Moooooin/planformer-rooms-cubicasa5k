@@ -2,6 +2,14 @@
 
 from collections import namedtuple
 
+import numpy as np
+import orjson
+
+from trajanos.core.errors import InvalidInput
+from trajanos.core.geometry.transform import FRAMES
+
+LOGP_TOL = 1e-6  # Allowed |logsumexp| of the OCR value priors of one text
+
 # Keys of graph.sheet. Inputs to perceive() carry extra payload keys (see perceive.py), never here
 # document: doc id, sheet: page number, frame: "sheet_px" | "paper_mm" | "model_m"
 # size: (width, height) in frame units, dpi: raster resolution or None
@@ -33,6 +41,7 @@ EDGE_TYPES = (
     ("chain", "dimension", "dimension"),  # Consecutive dimensions of one chain (shared ext line)
     ("contradicts", "dimension", "dimension"),  # Overlapping spans whose readings disagree
 )
+EDGE_NAMES = tuple(name for name, _, _ in EDGE_TYPES)
 
 # Array field -> (numpy dtype, trailing shape); leading dim = node count of its type
 # Ragged: room_xy [V, 2] float64 with room_offsets [Nr + 1] int64
@@ -62,6 +71,7 @@ FIELDS = {
     "edge_dst": ("int64", ()),
     "edge_score": ("float32", ()),
 }
+META_FIELDS = ("sheet", "ocr_text", "evidence", "source")  # Stored as one JSON blob
 
 # Candidates of one sheet (numpy, coordinates in the sheet frame)
 # sheet: dict with SHEET_KEYS
@@ -87,54 +97,136 @@ CandidateGraph = namedtuple(
 
 def make_graph(sheet, source, **arrays):
     """CandidateGraph with every field not given filled by an empty array of the right layout."""
-    # TODO PI-01 (M0): Construction, boundary check and edge access of candidate graphs
-    # How: for each name in FIELDS: np.asarray(arrays.get(name, empty), dtype=FIELDS[name][0])
-    # How: empty = np.zeros((0, *shape)) with None in shape -> 0; room_offsets empty = [0]
-    # How: ocr_text defaults to [], evidence to {t: [] for t in NODE_TYPES}
-    # How: sheet = {k: sheet.get(k) for k in SHEET_KEYS} (drops payload keys such as "image")
-    # How: sort edges once: order = np.lexsort((edge_src, edge_type)), applied to all four arrays
-    # Fast: no copies when dtypes already match (np.asarray), one lexsort for the edges
-    # Test: TU-PI-01
-    raise NotImplementedError
+    # Arrays (np.asarray: no copy when the dtype already matches)
+    fields = {}
+    for name, (dtype, shape) in FIELDS.items():
+        empty = np.zeros((0, *(0 if n is None else n for n in shape)))
+        fields[name] = np.asarray(arrays.get(name, empty), dtype=dtype)
+    if "room_offsets" not in arrays:
+        fields["room_offsets"] = np.zeros(1, dtype=np.int64)
+
+    # Edges sorted once by (edge_type, edge_src), so edges_of needs two binary searches only
+    order = np.lexsort((fields["edge_src"], fields["edge_type"]))
+    for name in ("edge_type", "edge_src", "edge_dst", "edge_score"):
+        fields[name] = fields[name][order]
+
+    return CandidateGraph(
+        sheet={k: sheet.get(k) for k in SHEET_KEYS},  # Drops payload keys such as "image"
+        ocr_text=arrays.get("ocr_text", []),
+        evidence=arrays.get("evidence", {t: [] for t in NODE_TYPES}),
+        source=source,
+        **fields,
+    )
 
 
 def validate_graph(graph):
     """Raise InvalidInput if a graph from a file, a model or research code is inconsistent."""
-    # How: every FIELDS array has its dtype and trailing shape; counts agree per NODE_TYPES entry
-    # How: room_offsets starts at 0, is non-decreasing and ends at len(room_xy)
-    # How: edge_type in [0, len(EDGE_TYPES)); edge_src / edge_dst < count of their node type
-    # How: dim_text in [-1, Nt); len(ocr_text) == Nt; scores finite and in [0, 1]
-    # How: logsumexp of ocr_value_logp per text is 0 where any alternative is finite
-    # How: sheet["frame"] is one of the frames of contracts section 1
-    # Fast: vectorised comparisons, once per graph at the boundary
-    # Test: TU-PI-02
-    raise NotImplementedError
+    # Dtypes and trailing shapes (None = any size)
+    for name, (dtype, shape) in FIELDS.items():
+        value = getattr(graph, name)
+        if not isinstance(value, np.ndarray):
+            raise InvalidInput(f"{name} must be a numpy array, got {type(value).__name__}")
+        trailing = value.shape[1:]
+        fits = value.ndim == len(shape) + 1
+        fits = fits and all(n is None or n == m for n, m in zip(shape, trailing, strict=True))
+        if value.dtype != dtype or not fits:
+            raise InvalidInput(f"{name} must be {dtype} with trailing shape {shape}, "
+                               f"got {value.dtype} {value.shape}")
+
+    # Counts: every field of a node type has the count of its first field
+    counts = {t: len(getattr(graph, names[0])) for t, names in NODE_TYPES.items()}
+    groups = {**NODE_TYPES, "edge": ("edge_type", "edge_src", "edge_dst", "edge_score")}
+    for group, names in groups.items():
+        lengths = [len(getattr(graph, name)) for name in names]
+        if len(set(lengths)) > 1:
+            raise InvalidInput(f"{group} fields {names} disagree on the count: {lengths}")
+    if not isinstance(graph.ocr_text, (list, tuple)) or len(graph.ocr_text) != counts["text"]:
+        raise InvalidInput(f"ocr_text must hold one list of strings per text ({counts['text']})")
+    if graph.ocr_value_m.shape != graph.ocr_value_logp.shape:
+        raise InvalidInput("ocr_value_m and ocr_value_logp must have the same shape [Nt, A]")
+
+    # Ragged rooms
+    offsets = graph.room_offsets  # [Nr + 1]
+    if (
+        len(offsets) != counts["room"] + 1
+        or offsets[0] != 0
+        or offsets[-1] != len(graph.room_xy)
+        or np.any(np.diff(offsets) < 0)
+    ):
+        raise InvalidInput("room_offsets must run non-decreasing from 0 to len(room_xy), Nr + 1")
+
+    # Edges: known type, both ends inside their node types, sorted by (edge_type, edge_src)
+    edge_type, edge_src, edge_dst = graph.edge_type, graph.edge_src, graph.edge_dst
+    if np.any((edge_type < 0) | (edge_type >= len(EDGE_TYPES))):
+        raise InvalidInput(f"edge_type must lie in [0, {len(EDGE_TYPES)})")
+    src_count = np.array([counts[src] for _, src, _ in EDGE_TYPES])  # [len(EDGE_TYPES)]
+    dst_count = np.array([counts[dst] for _, _, dst in EDGE_TYPES])
+    outside = (edge_src < 0) | (edge_src >= src_count[edge_type])
+    outside |= (edge_dst < 0) | (edge_dst >= dst_count[edge_type])
+    if np.any(outside):
+        i = np.flatnonzero(outside)[0]
+        raise InvalidInput(f"{outside.sum()} edges point outside their node types, first: edge "
+                           f"{i} ({EDGE_NAMES[edge_type[i]]} {edge_src[i]} -> {edge_dst[i]})")
+    same_type = np.diff(edge_type) == 0
+    if np.any(np.diff(edge_type) < 0) or np.any(same_type & (np.diff(edge_src) < 0)):
+        raise InvalidInput("edges must be sorted by (edge_type, edge_src), as make_graph does")
+
+    # Text references and scores
+    if np.any((graph.dim_text < -1) | (graph.dim_text >= counts["text"])):
+        raise InvalidInput(f"dim_text must lie in [-1, {counts['text']})")
+    for name in [n for n in FIELDS if n.endswith("_score")]:
+        score = getattr(graph, name)
+        if not np.all((score >= 0) & (score <= 1)):
+            raise InvalidInput(f"{name} must be finite and in [0, 1]")
+
+    # OCR value priors: finite or -inf padding, normalised per text with any finite alternative
+    logp = graph.ocr_value_logp  # [Nt, A]
+    if not np.all(np.isfinite(logp) | (logp == -np.inf)):
+        raise InvalidInput("ocr_value_logp must be finite or -inf (padding)")
+    read = np.isfinite(logp).any(axis=1)  # [Nt]
+    lse = np.logaddexp.reduce(logp[read], axis=1)  # [R]
+    if np.any(np.abs(lse) > LOGP_TOL):
+        i = np.flatnonzero(read)[np.argmax(np.abs(lse))]
+        raise InvalidInput(f"ocr_value_logp of text {i} is not normalised (logsumexp "
+                           f"{np.max(np.abs(lse)):.3g} != 0)")
+
+    # Sheet frame
+    frame = graph.sheet.get("frame") if isinstance(graph.sheet, dict) else None
+    if frame not in FRAMES:
+        raise InvalidInput(f"sheet frame must be one of {FRAMES}, got {frame!r}")
 
 
 def edges_of(graph, name):
     """Source indices, target indices and scores of one edge type, as views."""
-    # How: t = index of name in EDGE_TYPES; lo, hi = np.searchsorted(graph.edge_type, [t, t + 1])
-    # How: return graph.edge_src[lo:hi], graph.edge_dst[lo:hi], graph.edge_score[lo:hi]
-    # Fast: two binary searches, no copies, because make_graph sorted the edges by type
-    # Test: TU-PI-04
-    raise NotImplementedError
+    t = EDGE_NAMES.index(name)
+    lo, hi = np.searchsorted(graph.edge_type, [t, t + 1])
+    return graph.edge_src[lo:hi], graph.edge_dst[lo:hi], graph.edge_score[lo:hi]
 
 
 def save_graph(graph, file):
     """Write a graph as one .npz to a Path or a binary buffer (storage callers pass BytesIO)."""
-    # TODO PI-02 (M0): Array storage of candidate graphs
-    # How: np.savez(file, **{name: getattr(graph, name) for name in FIELDS}, meta=meta)
-    # How: meta = np.array(orjson.dumps({"sheet", "ocr_text", "evidence", "source"})) as bytes
-    # How: uncompressed: graphs are kilobytes and training reads them many times
-    # Fast: one file per sheet, no pickling (object arrays never written)
-    # Test: TU-PI-03
-    raise NotImplementedError
+    # Uncompressed: graphs are kilobytes and training reads them many times
+    meta = {name: getattr(graph, name) for name in META_FIELDS}
+    blob = np.array(orjson.dumps(meta, option=orjson.OPT_SERIALIZE_NUMPY))  # 0-d bytes array
+    arrays = {name: getattr(graph, name) for name in FIELDS}
+    np.savez(file, allow_pickle=False, meta=blob, **arrays)
 
 
 def load_graph(file):
     """Graph from a .npz written by save_graph, checked by validate_graph."""
-    # How: with np.load(file, allow_pickle=False) as data: arrays by FIELDS, meta via orjson.loads
-    # How: CandidateGraph(**arrays, **meta) -> validate_graph -> return
-    # Fast: allow_pickle=False always: a stored file is outside input and must not run code
-    # Test: TU-PI-03
-    raise NotImplementedError
+    # allow_pickle=False always: a stored file is outside input and must not run code
+    try:
+        with np.load(file, allow_pickle=False) as data:
+            missing = sorted({*FIELDS, "meta"} - set(data.files))
+            if missing:
+                raise InvalidInput(f"candidate graph file lacks {missing}")
+            arrays = {name: data[name] for name in FIELDS}
+            meta = orjson.loads(data["meta"].tobytes())
+    except ValueError as error:
+        raise InvalidInput(f"not a candidate graph file: {error}") from error
+    if not isinstance(meta, dict) or sorted(meta) != sorted(META_FIELDS):
+        raise InvalidInput(f"candidate graph meta must have exactly the keys {META_FIELDS}")
+
+    graph = CandidateGraph(**arrays, **meta)
+    validate_graph(graph)
+    return graph
