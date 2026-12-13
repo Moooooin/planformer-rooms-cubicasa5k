@@ -244,6 +244,8 @@ EXPERIMENTS = {
     "base": {},  # DINOv3 ViT-S/16 frozen, cached features of fixed views, dense stage
     "smoke": {"CACHE_SHEETS": {"train": 64, "val": 32}, "STAGES": {"dense": {"epochs": 2}},
               "WARMUP_STEPS": 20},  # Pipeline check in minutes: cache, train, resume, register
+    "sanity": {"BACKBONE": "none", "CACHE_SHEETS": {"train": 400, "val": 42},
+               "STAGES": {"dense": {"epochs": 6}}, "WARMUP_STEPS": 50},  # Learns without weights
     # Backbone (live on the same fixed views where a second cache would not fit the disk)
     "vitb16": {"BACKBONE": "dinov3_vitb16", "FEATURE_CACHE": False},  # A cache: ~220 GB
     "convnext": {"BACKBONE": "convnext_tiny", "FEATURE_CACHE": False},  # ImageNet-1k (OD-05)
