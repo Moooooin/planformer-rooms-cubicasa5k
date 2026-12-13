@@ -48,6 +48,8 @@ from trajanos.models.planformer.config import (
     SCORE_MIN,
     SELECT,
     STAGES,
+    VAL_MASK_THRESHOLDS,
+    VAL_PEAK_THRESHOLDS,
     WARMUP_STEPS,
     WEIGHT_DECAY,
 )
@@ -190,27 +192,49 @@ def train_epoch(model, loader, optimizer, scheduler, scaler, stage, state, ema=N
     return means | {"skipped": skipped}
 
 
-def dense_counts(dense, peak, batch):
-    """Integer counts [Nd, 2] per detail view: mask IoU parts and peak matches per type."""
-    masks, xy, score, channel = decode_dense(dense, peak)
-    pred = masks > MASK_THRESHOLD  # Shared rule: sigmoid > MASK_THRESHOLD
-    true = batch.dense[:, :2] >= MASK_THRESHOLD * 255  # Covered share of the cell
-    counts = {"inter": (pred & true).sum(dim=(2, 3)).cpu().numpy(),
-              "union": (pred | true).sum(dim=(2, 3)).cpu().numpy()}
+def mask_counts(masks, true, threshold):
+    """Threshold predictions only; truth always requires at least half the cell area."""
+    pred = masks > threshold
+    counts = torch.stack([(pred & true).sum((2, 3)), pred.sum((2, 3)), true.sum((2, 3))])
+    return dict(zip(("inter", "mask_pred", "mask_true"), counts.cpu().numpy(), strict=True))
 
-    # Peaks: maximum matching within PEAK_TOL cells per view and type (Hungarian on the host)
-    found = torch.cat([xy, score[..., None], channel[..., None].to(xy.dtype)], dim=2).cpu().numpy()
-    peaks = batch.peaks.cpu().numpy()
+
+def peak_counts(found, peaks, threshold):
+    """Re-match peaks after filtering: a discarded detection cannot claim a true point."""
     tp, n_pred, n_true = (np.zeros((len(peaks), 2), np.int64) for _ in range(3))
     for v, (p_view, t_view) in enumerate(zip(found, peaks, strict=True)):
         for c in (0, 1):
-            p = p_view[(p_view[:, 2] > 0) & (p_view[:, 3] == c), :2]
+            p = p_view[(p_view[:, 2] > threshold) & (p_view[:, 3] == c), :2]
             t = t_view[t_view[:, 2] == c, :2]
             cost = np.linalg.norm(p[:, None] - t[None], axis=2)  # [Np, Nt] cells
             tp[v, c] = len(matched_pairs(cost, PEAK_TOL)[0])
             n_pred[v, c] = len(p)
             n_true[v, c] = len(t)
-    return counts | {"peak_tp": tp, "peak_pred": n_pred, "peak_true": n_true}
+    return {"peak_tp": tp, "peak_pred": n_pred, "peak_true": n_true}
+
+
+def dense_counts(dense, peak, batch, sweep=None):
+    """Per-view counts and, optionally, validation totals at alternative thresholds."""
+    masks, xy, score, channel = decode_dense(dense, peak)
+    true = batch.dense[:, :2] >= 128
+    found = torch.cat([xy, score[..., None], channel[..., None].to(xy.dtype)], dim=2).cpu().numpy()
+    peaks = batch.peaks.cpu().numpy()
+    baseline = mask_counts(masks, true, MASK_THRESHOLD) | peak_counts(found, peaks, 0)
+    if sweep is not None:
+        for threshold in VAL_MASK_THRESHOLDS:
+            counts = mask_counts(masks, true, threshold)
+            add_counts(sweep.setdefault(("mask", threshold), {}), counts)
+        for threshold in VAL_PEAK_THRESHOLDS:
+            if threshold >= PEAK_MIN:
+                counts = peak_counts(found, peaks, threshold)
+                add_counts(sweep.setdefault(("peak", threshold), {}), counts)
+    return baseline
+
+
+def add_counts(total, counts):
+    """Accumulate counts over views before forming any ratios."""
+    for key, values in counts.items():
+        total[key] = total.get(key, 0) + values.sum(axis=0)
 
 
 def matched_pairs(cost, limit):
@@ -290,8 +314,10 @@ def count_metrics(counts):
     metrics = {}
     if "inter" in counts:
         for c, name in enumerate(("wall", "opening")):
-            union = np.maximum(counts["union"][..., c], 1)
-            metrics[f"{name}_iou"] = counts["inter"][..., c] / union
+            hits, pred, true = (counts[key][..., c] for key in ("inter", "mask_pred", "mask_true"))
+            metrics[f"{name}_iou"] = hits / np.maximum(pred + true - hits, 1)
+            metrics |= f1_metrics(name, hits, pred, true)
+    if "peak_tp" in counts:
         for c, name in enumerate(("junction", "endpoint")):
             metrics |= f1_metrics(name, *(counts[k][..., c] for k in
                                           ("peak_tp", "peak_pred", "peak_true")))
@@ -302,8 +328,11 @@ def count_metrics(counts):
 
 
 @torch.inference_mode()
-def evaluate(model, loader, stage, sheets=False):
-    """Validation metrics of a stage; sheets=True also returns the counts per sheet key."""
+def evaluate(model, loader, stage, sheets=False, *, validation_sweep=False):
+    """Stage metrics, optionally with per-sheet counts or a validation-only threshold profile."""
+    if sheets and validation_sweep:
+        raise InvalidInput("threshold sweeps are not part of per-sheet test evaluation")
+    sweep = {} if validation_sweep else None
     # Losses: mean over batches; metrics: integer counts per sheet, summed over the split, then
     # the ratios (count_metrics); "select" = mean of SELECT[stage] (dense: wall IoU, junction F1)
     model.eval()
@@ -317,11 +346,11 @@ def evaluate(model, loader, stage, sheets=False):
         # Counts per view: summed over the split, and per sheet that owns the view if asked
         owners = []
         if out.dense is not None:
-            owners.append((batch.view == 1, dense_counts(out.dense, out.peak, b)))
+            owners.append((batch.view == 1, dense_counts(out.dense, out.peak, b, sweep)))
         if out.poly_xy is not None:
             owners.append((batch.view == 0, room_counts(out, b)))
         for rows, counts in owners:
-            total |= {k: total.get(k, 0) + v.sum(axis=0) for k, v in counts.items()}
+            add_counts(total, counts)
             if sheets:
                 for v, key in enumerate(np.array(batch.keys)[batch.sheet[rows].numpy()]):
                     sheet = per_sheet.setdefault(key, {})
@@ -332,6 +361,12 @@ def evaluate(model, loader, stage, sheets=False):
                        strict=True)) if sums else {}
     metrics |= {k: float(v) for k, v in count_metrics(total).items()}
     metrics["select"] = sum(metrics[name] for name in SELECT[stage]) / len(SELECT[stage])
+    if sweep is not None:
+        profile = []
+        for (kind, threshold), row in sweep.items():
+            scores = {key: float(value) for key, value in count_metrics(row).items()}
+            profile.append({"kind": kind, "threshold": threshold, "metrics": scores})
+        return metrics, profile
     return (metrics, per_sheet) if sheets else metrics
 
 

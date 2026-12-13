@@ -43,6 +43,7 @@ from trajanos.models.planformer.config import (
     LINE_QUERIES,
     MIN_SEG_PX,
     NUM_WORKERS,
+    OPENING_CROP_SHARE,
     PEAK_SIGMA,
     PEAK_STRIDE,
     PEAKS_MAX,
@@ -173,7 +174,7 @@ def read_sheet(index, i, parts):
     return sample
 
 
-def view_boxes(image, generator, n_detail, fixed=None):
+def view_boxes(image, generator, n_detail, fixed=None, *, openings=()):
     """Boxes [1 + n_detail, 4] in sheet px, quarter turns [1 + n_detail] and scales of the views."""
     h, w = image.shape
     scale = np.ones(1 + n_detail)
@@ -191,14 +192,24 @@ def view_boxes(image, generator, n_detail, fixed=None):
         jitter = generator.random((n_detail, 2))
         centre = np.where(use_ink[:, None], (cell_xy + jitter) * INK_CELL, centre)
 
+    rot = np.zeros(1 + n_detail, np.int64)
+    if ROT90:
+        rot[1:] = generator.integers(4, size=n_detail)
+
+    if openings and OPENING_CROP_SHARE:
+        midpoints = np.asarray([obj["seg"] for obj in openings]).reshape(-1, 2, 2).mean(axis=1)
+        inside = np.all((midpoints >= 0) & (midpoints < (w, h)), axis=1)
+        if inside.any():
+            selected = generator.random(n_detail) < OPENING_CROP_SHARE
+            count = selected.sum()
+            anchors = generator.choice(midpoints[inside], count)
+            centre[selected] = anchors + generator.uniform(-0.25, 0.25, (count, 2)) * IMAGE_SIZE
+
     # Native crops (scale 1): inside the sheet where it is larger, origin on the target grid
     origin = np.clip(centre - IMAGE_SIZE / 2, 0, np.maximum(np.array([w, h]) - IMAGE_SIZE, 0))
     origin = np.floor(origin / TARGET_STRIDE) * TARGET_STRIDE
     crops = np.concatenate([origin, origin + IMAGE_SIZE], axis=1)
     boxes = np.concatenate([[[0.0, 0.0, w, h]], crops]).astype(np.float64)
-    rot = np.zeros(1 + n_detail, np.int64)
-    if ROT90:
-        rot[1:] = generator.integers(4, size=n_detail)
     return boxes, rot, scale
 
 
@@ -617,7 +628,9 @@ def load_batch(items, index, mode, cache=None):
         cached = mode == "cached"
         sheet, fixed = (cache.sheets[i], (cache.boxes[i], cache.rot[i])) if cached else (i, None)
         sample = read_sheet(index, sheet, ("image", "targets", "labels"))
-        boxes, rot, scale = view_boxes(sample["image"], generator, n_detail, fixed)
+        openings = sample["labels"]["openings"] if mode == "images" else ()
+        boxes, rot, scale = view_boxes(sample["image"], generator, n_detail, fixed,
+                                       openings=openings)
         for j in range(1 + n_detail):
             view = (int(j > 0), boxes[j], rot[j], scale[j])
             raster = render_view(sample["image"], boxes[j], rot[j], scale[j])

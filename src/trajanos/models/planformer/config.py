@@ -48,6 +48,7 @@ NATIVE_DPI = 200  # Inference resamples to clip(dpi, DPI_RANGE[0], NATIVE_DPI) b
 DPI_RANGE = (150, 300)  # Training rasters span this (scale augmentation); outside: quality flag
 DETAIL_CROPS = 2  # Native-resolution crops per sheet and step
 INK_CROP_SHARE = 0.8  # Share of detail crops centred by ink density (rest uniform)
+OPENING_CROP_SHARE = 0.0
 ROT90 = True  # Random quarter turns of views (exact on the target grid)
 FLIP = False  # Note: mirrors text, unrealistic for drawings
 OVERLAP = 256  # Each tile owns its centre; at least OVERLAP / 2 margin is context only
@@ -103,6 +104,7 @@ DENSE_DIM = 128  # Hidden channels of the dense head on P4
 PEAK_STRIDE = 2  # View px per heatmap cell
 PEAK_SIGMA = 1.0  # Gaussian of the heatmap targets in heatmap cells (data.peak_targets)
 PEAK_DIM = 32  # Hidden channels of the stride-2 peak branch
+DETAIL_MASKS = False
 MASK_PRIOR = 0.05  # Initial wall / opening probability (about 5 % wall pixels)
 HEATMAP_PRIOR = 0.01  # Initial junction / endpoint probability (focal-loss prior)
 D_MODEL = 256
@@ -168,7 +170,7 @@ SHAPE_SETTINGS = (
     "STEM_DIMS", "DENSE_DIM", "PEAK_DIM", "D_MODEL", "DEC_LAYERS", "DEC_HEADS", "DEC_POINTS",
     "LEVELS", "FFN_DIM", "POLY_QUERIES", "POLY_VERTICES", "LINE_QUERIES", "ANNO_QUERIES",
     "REL_DIM", "LINE_CLASSES", "ANNO_CLASSES", "POLY_CLASSES", "DENSE_CHANNELS", "PEAK_CHANNELS",
-    "REL_TYPES",
+    "REL_TYPES", "DETAIL_MASKS",
 )
 PRINT_STEPS = 200
 EMA_DECAY = 0.999  # Exponential moving average of the weights after every step; 0 = off
@@ -197,7 +199,9 @@ STAGES = {
 STAGE_ORDER = ("dense", "vector", "annotation", "joint")  # M3 appends "aux"
 
 # Evaluation (engine.evaluate): one prediction rule for training, evaluation and inference
-MASK_THRESHOLD = 0.5  # Wall / opening pixel if sigmoid > this (prediction and truth / 255)
+MASK_THRESHOLD = 0.5
+VAL_MASK_THRESHOLDS = (0.20, 0.35, 0.50, 0.65, 0.80)
+VAL_PEAK_THRESHOLDS = (0.30, 0.40, 0.50, 0.60, 0.70)
 PEAK_TOL = 2.0  # Junction / endpoint match radius in target cells (2 cells = 8 view px)
 ROOM_GRID = 256  # Raster of the room-IoU metric over the global view
 ROOM_IOU = 0.5  # A predicted room matches a true room at this mask IoU
@@ -221,6 +225,8 @@ LAMBDA_KD = 0.0  # Set only by models/distillation/train_kd.py (research mode)
 
 # Terms inside the losses
 DICE_WEIGHT = 1.0  # L_seg = BCE + DICE_WEIGHT * Dice
+OPENING_POS_WEIGHT = 1.0
+OPENING_BATCH_DICE = False
 FOCAL_ALPHA = 2.0  # Penalty-reduced focal loss of the heatmaps (CornerNet / CenterNet)
 FOCAL_BETA = 4.0
 OFFSET_WEIGHT = 1.0
@@ -239,7 +245,7 @@ LOSS_PROBE_STEPS = 50  # Steps of the loss-scale probe before a stage (logged, p
 
 # Experiments: name -> overrides of the settings above, applied once at import; a run picks its
 # entry by TRAJANOS_EXPERIMENT and its replicate by TRAJANOS_SEED. Settings change only through a
-# commit of this table; each entry changes one thing against "base" with equal steps and data
+# commit of this table; matched controls and budgets are listed in the experiment protocol
 # (protocol: README, Experiments). Dict settings merge per key: {"STAGES": {"dense": {...}}}
 EXPERIMENT = os.environ.get("TRAJANOS_EXPERIMENT", "base")
 EXPERIMENTS = {
@@ -260,6 +266,15 @@ EXPERIMENTS = {
     "focal_a1": {"FOCAL_ALPHA": 1.0},
     "focal_b2": {"FOCAL_BETA": 2.0},
     "peak_sigma_15": {"PEAK_SIGMA": 1.5},
+    "opening_pos4": {"OPENING_POS_WEIGHT": 4.0},
+    "opening_batch_dice": {"OPENING_BATCH_DICE": True},
+    "detail_masks": {"DETAIL_MASKS": True},
+    "convnext_opening_pos4": {"BACKBONE": "convnext_tiny", "FEATURE_CACHE": False,
+                              "OPENING_POS_WEIGHT": 4.0},
+    "convnext_opening_batch_dice": {"BACKBONE": "convnext_tiny", "FEATURE_CACHE": False,
+                                    "OPENING_BATCH_DICE": True},
+    "convnext_detail_masks": {"BACKBONE": "convnext_tiny", "FEATURE_CACHE": False,
+                              "DETAIL_MASKS": True},
     # Optimisation
     "ema_off": {"EMA_DECAY": 0.0},
     "lr_1e-4": {"LR": 1e-4},
@@ -268,6 +283,14 @@ EXPERIMENTS = {
     # then photometric augmentation on top of them
     "views_random": {"STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1,
                      "AUGMENT": False},
+    "opening_crops": {"STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1,
+                      "AUGMENT": False, "OPENING_CROP_SHARE": 0.33},
+    "convnext_views_random": {"BACKBONE": "convnext_tiny", "FEATURE_CACHE": False,
+                              "STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1,
+                              "AUGMENT": False},
+    "convnext_opening_crops": {"BACKBONE": "convnext_tiny", "FEATURE_CACHE": False,
+                               "STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1,
+                               "AUGMENT": False, "OPENING_CROP_SHARE": 0.33},
     "aug": {"STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1},
     "aug_strong": {"STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1,
                    "AUG_CONTRAST": (0.5, 1.5), "AUG_INK": (0.0, 0.5), "AUG_BLUR": (0.0, 2.0),
@@ -302,6 +325,12 @@ def experiment_overrides(settings, experiments, name):
                            f"planformer/config.py (derived ones follow their primary setting)")
     return {k: merged(settings[k], v, f"experiment {name}: {k}")
             for k, v in experiments[name].items()}
+
+
+def incompatible_settings(saved, current):
+    """Model and view mismatches; weights predating the optional residual have no such branch."""
+    saved = {"DETAIL_MASKS": False} | saved
+    return [key for key in (*SHAPE_SETTINGS, "IMAGE_SIZE") if saved.get(key) != current[key]]
 
 
 if RUN_SEED not in RUN_SEEDS:

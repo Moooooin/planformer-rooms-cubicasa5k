@@ -227,7 +227,8 @@ if __name__ == "__main__":
         weights_state = {k.removeprefix("module."): v for k, v in best_ckpt["ema"].items()
                          if k.startswith("module.")}
     model.load_state_dict(weights_state)
-    metrics = engine.evaluate(model, val_loader, stage)
+    metrics, sweep = engine.evaluate(model, val_loader, stage, validation_sweep=True)
+    engine.write_json(RUN_DIR / "val_thresholds.json", sweep)
     # Test split: once per finished configuration by research/experiments/planformer_test_split.py
     # (frozen-test guard of research/datasets; the product never imports research)
 

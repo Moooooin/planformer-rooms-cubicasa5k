@@ -28,6 +28,8 @@ from trajanos.models.planformer.config import (
     IMAGE_SIZE,
     NUM_WORKERS,
     PATCH,
+    RUN_DIR,
+    STAGES,
 )
 from trajanos.models.planformer.engine import amp_settings, write_json
 
@@ -149,6 +151,10 @@ def cache_split(split, index, meta, backbone):
 
 
 if __name__ == "__main__":
+    if (RUN_DIR / "result.json").is_file():
+        print(f"Training finished in {RUN_DIR}; no feature cache needed")
+        raise SystemExit(0)
+
     # Nothing to cache without a backbone, or when the frozen backbone runs live (FEATURE_CACHE)
     if BACKBONE == "none" or not FEATURE_CACHE:
         print(f"No feature cache for BACKBONE {BACKBONE} with FEATURE_CACHE {FEATURE_CACHE}")
@@ -160,7 +166,8 @@ if __name__ == "__main__":
 
     # Data (fixed sheet subset per split; its identity is in the meta)
     manifest = shards.read_manifest(DATASET_DIR)
-    indexes = {split: data.index_split(DATASET_DIR, split) for split in CACHE_SPLITS}
+    indexes = {split: data.index_split(DATASET_DIR, split) for split in CACHE_SPLITS
+               if split != "train" or STAGES["dense"]["data"] == "cached"}
     metas = {split: cache_meta(split, manifest, min(CACHE_SHEETS[split], len(index.keys)),
                                weights, backbone.taps) for split, index in indexes.items()}
 
@@ -168,5 +175,5 @@ if __name__ == "__main__":
     check_space(metas)
 
     # Cache (a closed session continues from the progress record of each split)
-    for split in CACHE_SPLITS:
+    for split in indexes:
         cache_split(split, indexes[split], metas[split], backbone)

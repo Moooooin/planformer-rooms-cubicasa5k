@@ -10,6 +10,8 @@ from trajanos.models.planformer.config import (
     FOCAL_BETA,
     LOSS_WEIGHTS,
     OFFSET_WEIGHT,
+    OPENING_BATCH_DICE,
+    OPENING_POS_WEIGHT,
     PEAK_STRIDE,
     STAGES,
 )
@@ -37,12 +39,20 @@ def seg_loss(dense, target, valid=None):
     y = target[:, :2].float() / 255  # Soft anti-aliased masks
     m = torch.ones_like(z[:, :1]) if valid is None else valid.float()  # [Nd, 1, h, w], 0 = ignore
 
-    bce = F.binary_cross_entropy_with_logits(z, y, weight=m, reduction="sum")
+    positive = None
+    if OPENING_POS_WEIGHT != 1:
+        positive = z.new_tensor([1.0, OPENING_POS_WEIGHT]).view(2, 1, 1)
+    bce = F.binary_cross_entropy_with_logits(z, y, weight=m, pos_weight=positive, reduction="sum")
     bce = bce / (2 * m.sum()).clamp(min=1)  # Mean over the counted pixels of both channels
 
     # Dice per view and channel, +1 smoothing (an empty channel asks for p = 0)
     p, y = torch.sigmoid(z) * m, y * m
-    dice = (2 * (p * y).sum(dim=(2, 3)) + 1) / (p.sum(dim=(2, 3)) + y.sum(dim=(2, 3)) + 1)
+    overlap = 2 * (p * y).sum(dim=(2, 3))
+    mass = p.sum(dim=(2, 3)) + y.sum(dim=(2, 3))
+    dice = (overlap + 1) / (mass + 1)
+    if OPENING_BATCH_DICE:
+        opening = (overlap[:, 1].sum() + 1) / (mass[:, 1].sum() + 1)
+        dice = torch.stack([dice[:, 0].mean(), opening])
     return bce + DICE_WEIGHT * (1 - dice.mean())
 
 

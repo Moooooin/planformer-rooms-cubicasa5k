@@ -9,6 +9,7 @@ from torch import nn
 from trajanos.models.planformer.config import (
     DENSE_CHANNELS,
     DENSE_DIM,
+    DETAIL_MASKS,
     FPN_DIMS,
     HEATMAP_PRIOR,
     MASK_PRIOR,
@@ -55,6 +56,10 @@ class DenseHead(nn.Module):
             self.out.bias.fill_(math.log(MASK_PRIOR / (1 - MASK_PRIOR)))  # logit(0.05) = -2.94
             self.peak_out.bias.zero_()  # Offsets: sigmoid 0.5 = cell centre
             self.peak_out.bias[:2] = math.log(HEATMAP_PRIOR / (1 - HEATMAP_PRIOR))  # -4.60
+        self.mask_residual = None
+        if DETAIL_MASKS:
+            self.mask_residual = nn.Conv2d(PEAK_DIM, len(DENSE_CHANNELS), 2, stride=2, bias=False)
+            nn.init.zeros_(self.mask_residual.weight)
 
     def forward(self, p4, s2):
         """Mask logits [N, 2, H / 4, W / 4] and peak logits [N, 6, H / 2, W / 2] (offsets raw)."""
@@ -62,7 +67,11 @@ class DenseHead(nn.Module):
         x = F.interpolate(self.peak_reduce(h), size=s2.shape[-2:])
         if STEM_LATERALS:
             x = x + self.peak_lat(s2)
-        return self.out(h), self.peak_out(self.peak_blocks(x))
+        detail = self.peak_blocks(x)
+        masks = self.out(h)
+        if self.mask_residual is not None:
+            masks = masks + self.mask_residual(detail)
+        return masks, self.peak_out(detail)
 
 
 def ms_deform_attn(value, shapes, loc, weights):
