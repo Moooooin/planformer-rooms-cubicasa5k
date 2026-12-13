@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from trajanos.core.numerics.exact import to_fraction
+from trajanos.core.units import KINDS as QUANTITY_KINDS
+
 TESTS_DIR = Path(__file__).resolve().parent
 FIXTURE_DIR = TESTS_DIR / "fixtures"
 FIXTURES = tuple(f"FX-{n:02d}" for n in range(1, 9))
@@ -17,8 +20,12 @@ DATABASE_ENV = "TRAJANOS_DATABASE_URL"  # Integration tests need a reachable Pos
 KINDS = ("unit", "property", "differential", "golden", "metamorphic", "regression",
          "incremental", "fault_injection", "integration", "e2e", "security", "validation")
 
-# Loader functions handed to tests by the fx fixture: fx.bundle("FX-03"), fx.expected("FX-07")
-Loaders = namedtuple("Loaders", "path spec expected bundle snapshot graph")
+# Loader functions handed to tests by the fx fixture: fx.bundle("FX-03"), fx.fixture("FX-07")
+Loaders = namedtuple("Loaders", "path spec expected bundle snapshot graph fixture")
+
+# One fixture as load_fixture returns it: name "FX-01", folder, files {name: Path}, spec dict,
+# expected {value name: Fraction / nested lists of Fractions / text} and depends_on {name: tags}
+Fixture = namedtuple("Fixture", "name path files spec expected depends_on")
 
 
 def fixture_path(fx, name=""):
@@ -64,6 +71,35 @@ def load_graph(fx, sheet=1):
     return read_graph(fixture_path(fx, f"sheet-{sheet:02d}.npz"))
 
 
+def exact_values(value, name):
+    """Fraction of an exact string, or nested lists of them; JSON numbers are refused."""
+    if isinstance(value, list):
+        return [exact_values(item, name) for item in value]
+    if not isinstance(value, str):
+        raise ValueError(f"{name}: {value!r} is not an exact string")
+    return to_fraction(value)
+
+
+def load_fixture(fx):
+    """Paths, spec and expected values (exact strings as Fractions) of a fixture ("FX-01")."""
+    folder = fixture_path(fx)
+    files = {file.name: file for file in sorted(folder.iterdir()) if file.is_file()}
+
+    # Expected values: quantity kinds of core.units.KINDS become Fractions, text stays a str
+    expected, depends_on = {}, {}
+    for name, record in load_expected(fx)["values"].items():
+        kind, unit = record["kind"], record["unit"]
+        if kind == "text" and unit == "1":
+            expected[name] = record["value"]
+        elif QUANTITY_KINDS.get(kind) == unit:
+            expected[name] = exact_values(record["value"], f"{fx} {name}")
+        else:
+            raise ValueError(f"{fx} {name}: kind {kind!r} with unit {unit!r} is neither text nor "
+                             f"a quantity kind of core.units.KINDS")
+        depends_on[name] = tuple(record.get("depends_on", ()))
+    return Fixture(fx, folder, files, load_spec(fx), expected, depends_on)
+
+
 def pytest_collection_modifyitems(config, items):
     """Mark every test with its folder's kind; skip real-data tests unless the variable is set."""
     real_data = bool(os.environ.get(REAL_DATA_ENV))
@@ -82,8 +118,9 @@ def pytest_collection_modifyitems(config, items):
 
 @pytest.fixture
 def fx():
-    """Fixture loaders: fx.path, fx.spec, fx.expected, fx.bundle, fx.snapshot, fx.graph."""
-    return Loaders(fixture_path, load_spec, load_expected, load_bundle, load_snapshot, load_graph)
+    """Fixture loaders: fx.path, .spec, .expected, .bundle, .snapshot, .graph and .fixture."""
+    return Loaders(fixture_path, load_spec, load_expected, load_bundle, load_snapshot, load_graph,
+                   load_fixture)
 
 
 @pytest.fixture(scope="session")
