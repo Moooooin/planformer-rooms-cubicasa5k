@@ -23,6 +23,7 @@ from trajanos.models.planformer.config import (
     CACHE_SPLITS,
     DATASET_DIR,
     EMBED_DIM,
+    FEATURE_CACHE,
     FEATURE_DIR,
     IMAGE_SIZE,
     NUM_WORKERS,
@@ -148,6 +149,11 @@ def cache_split(split, index, meta, backbone):
 
 
 if __name__ == "__main__":
+    # Nothing to cache without a backbone, or when the frozen backbone runs live (FEATURE_CACHE)
+    if BACKBONE == "none" or not FEATURE_CACHE:
+        print(f"No feature cache for BACKBONE {BACKBONE} with FEATURE_CACHE {FEATURE_CACHE}")
+        raise SystemExit(0)
+
     # Model (the frozen backbone of the dense stage)
     backbone = Backbone().to(DEVICE, memory_format=torch.channels_last).eval()
     weights = weights_hash(backbone)

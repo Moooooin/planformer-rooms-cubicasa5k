@@ -12,15 +12,18 @@ from trajanos.models.planformer.config import (
     BACKBONE_TAPS,
     COMPILE,
     EMBED_DIM,
+    STAGES,
     UNFREEZE_BLOCKS,
 )
 from trajanos.models.planformer.heads import AnnotationHead, DenseHead, RelationHead, VectorHead
 
 # Trainable parts by attribute name; config.STAGES names them in "train"
 PARTS = ("backbone_top", "stem", "fusion", "dense", "vector", "annotation", "relation")
+HEADS = PARTS[3:]  # The parts built on request
 
 # Model outputs of one batch; L = DEC_LAYERS (deep supervision), G global rows, Nd detail rows
-# dense [Nd, len(DENSE_CHANNELS), S / 4, S / 4] logits
+# dense [Nd, len(DENSE_CHANNELS), S / 4, S / 4] mask logits
+# peak [Nd, len(PEAK_CHANNELS), S / PEAK_STRIDE, S / PEAK_STRIDE] heatmap and raw offset logits
 # poly_xy [L, G, POLY_QUERIES, POLY_VERTICES, 2] in [0, 1], poly_logit [L, G, Qp, C + 1],
 # poly_corner [L, G, Qp, V] logits, poly_logvar [L, G, Qp, V]
 # line_seg [L, Nd, LINE_QUERIES, 4] in [0, 1], line_logit [L, Nd, Ql, C + 1], line_logvar [L, Nd,
@@ -30,8 +33,8 @@ PARTS = ("backbone_top", "stem", "fusion", "dense", "vector", "annotation", "rel
 # A head that is not built or not run leaves its fields None
 Outputs = namedtuple(
     "Outputs",
-    "dense poly_xy poly_logit poly_corner poly_logvar line_seg line_logit line_logvar anno_box "
-    "anno_logit anno_ext rel_logit token p16",
+    "dense peak poly_xy poly_logit poly_corner poly_logvar line_seg line_logit line_logvar "
+    "anno_box anno_logit anno_ext rel_logit token p16",
 )
 
 
@@ -72,10 +75,11 @@ class PlanFormer(nn.Module):
         else:
             maps, token = [], None
 
-        pyramid = self.fusion(maps, self.stem(x), view, box, rot, sheet, scale)
+        stem = self.stem(x)
+        pyramid = self.fusion(maps, stem, view, box, rot, sheet, scale)
         out = {"token": token, "p16": pyramid[2]}
-        if self.dense is not None:
-            out["dense"] = self.dense(pyramid[0][detail])  # [Nd, 8, S / 4, S / 4]
+        if self.dense is not None:  # [Nd, 2, S / 4, S / 4] and [Nd, 6, S / 2, S / 2]
+            out["dense"], out["peak"] = self.dense(pyramid[0][detail], stem[0][detail])
         if self.vector is not None:
             out.update(self.vector(pyramid, view))
         if self.annotation is not None:
@@ -86,8 +90,13 @@ class PlanFormer(nn.Module):
         return Outputs(**{field: out.get(field) for field in Outputs._fields})
 
 
+def stage_heads(stages):
+    """Heads trained by the given stages, in order (the model of a run after those stages)."""
+    return tuple(dict.fromkeys(p for s in stages for p in STAGES[s]["train"] if p in HEADS))
+
+
 def build_model(
-    heads=("dense", "vector", "annotation", "relation"),
+    heads=HEADS,
     vit=None,
     backbone=BACKBONE,
     pretrained=True,

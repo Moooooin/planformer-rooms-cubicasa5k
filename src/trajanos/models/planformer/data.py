@@ -29,6 +29,7 @@ from trajanos.models.planformer.config import (
     AUG_NOISE,
     AUG_PAPER,
     BATCH_SHEETS,
+    CACHE_CROPS,
     DETAIL_CROPS,
     DIM_TICK_MM,
     IMAGE_SIZE,
@@ -37,6 +38,8 @@ from trajanos.models.planformer.config import (
     LINE_QUERIES,
     MIN_SEG_PX,
     NUM_WORKERS,
+    PEAK_SIGMA,
+    PEAK_STRIDE,
     PEAKS_MAX,
     POLY_QUERIES,
     POLY_VERTICES,
@@ -55,6 +58,8 @@ from trajanos.models.shards import (
     TARGET_STRIDE,
 )
 
+FRACTION_SALT = "trajanos-fraction-v1"  # Building subsets of TRAIN_FRACTION; never changed
+
 # Random access into the uncompressed shard tars of one split (built once, cached as npz)
 # paths: shard paths, shard [N] int32, keys: N sheet keys
 # offset, size: [N, 3] int64 byte offset and length of the MEMBERS payloads of each sheet
@@ -65,7 +70,8 @@ SheetIndex = namedtuple("SheetIndex", "paths shard keys offset size")
 # image [N, 1, S, S] uint8 (S = IMAGE_SIZE; uint8 crosses the bus, float only on the GPU)
 # view [N] int64 0 global 1 detail, box [N, 4] float32 view box in sheet px, rot [N] int64 k of
 # rot90, sheet [N] int64 sheet of the view within the batch, scale [N] float32 sheet px per view px
-# dense [Nd, 4, S / 4, S / 4] uint8 DENSE_TARGETS of the detail views
+# dense [Nd, 4, S / 4, S / 4] uint8 DENSE_TARGETS of the detail views (the losses use the masks;
+# heatmaps on the finer PEAK_STRIDE grid are rendered from peaks by peak_targets)
 # peaks [Nd, P_MAX, 3] float32 x, y in target cells and channel (0 junction, 1 endpoint), -1 pad
 # room_xy [G, POLY_QUERIES, POLY_VERTICES, 2] float32 view coords in [0, 1], room_type [G, R]
 # int64 (-1 none), room_corner [G, R, V] bool (True = real corner, False = collinear padding)
@@ -490,6 +496,38 @@ def decode_view(fields, view):
     }
 
 
+def peak_targets(peaks, h, w):
+    """Heatmaps [Nd, 2, h, w] float 0-255 on the PEAK_STRIDE grid from peaks [Nd, P, 3]."""
+    # The shard rule on the finer grid: round(255 exp(-d^2 / 2 PEAK_SIGMA^2)) around each point's
+    # cell (d between cell centres), max over points; 255 exactly in a point's cell, nowhere else
+    r = math.ceil(3 * PEAK_SIGMA)
+    off = torch.arange(-r, r + 1, device=peaks.device)
+    kernel = torch.exp(-(off[:, None] ** 2 + off**2) / (2 * PEAK_SIGMA**2)).mul(255).round()
+    kernel = kernel.clamp(max=254)
+    kernel[r, r] = 255
+    n, p = torch.nonzero(peaks[..., 2] >= 0, as_tuple=True)
+    cell = (peaks[n, p, :2] * (TARGET_STRIDE // PEAK_STRIDE)).floor().long()  # [K, 2] x, y
+    cols = cell[:, 0, None, None] + off  # [K, 1, k]
+    rows = cell[:, 1, None, None] + off[:, None]  # [K, k, 1]
+    cols, rows = torch.broadcast_tensors(cols, rows)
+    plane = (2 * n + peaks[n, p, 2].long())[:, None, None]  # View and channel of each point
+    inside = (rows >= 0) & (rows < h) & (cols >= 0) & (cols < w)
+    out = torch.zeros(len(peaks) * 2 * h * w, device=peaks.device)
+    index = ((plane * h + rows) * w + cols)[inside]
+    out.scatter_reduce_(0, index, kernel.expand(len(n), -1, -1)[inside], "amax")
+    return out.view(len(peaks), 2, h, w)
+
+
+def building_subset(keys, fraction):
+    """Mask [N] of the sheets whose building is in a fixed share of the buildings (nested)."""
+    # Salted hash per building (shards.assign_split): a building is kept iff u < fraction, so the
+    # 10 % subset lies inside the 30 % subset; whole buildings only, independent of the order
+    buildings, inverse = np.unique(shards.key_buildings(keys), return_inverse=True)
+    names = shards.assign_split(buildings, {"keep": fraction, "drop": 1 - fraction},
+                                FRACTION_SALT)
+    return (names == "keep")[inverse.reshape(-1)]
+
+
 def stage_items(n, epochs, seed, first_epoch=0):
     """Items [E * n, 2] int64 (epoch, sheet): one seeded permutation per epoch of a stage."""
     # Whole batches per epoch (each epoch drops its own n % BATCH_SHEETS sheets), so no batch
@@ -524,10 +562,11 @@ def stack_field(rows, name):
 
 def load_batch(items, index, mode, cache=None):
     """Collate function run in the workers: read, decode, cut views and encode targets -> Batch."""
-    # mode "images": random views per (epoch, sheet); "eval": fixed views per sheet; "cached":
-    # the views and features of the feature cache, item i = cached sheet i
+    # mode "images": random views per (epoch, sheet); "eval": fixed views per sheet, the views
+    # the feature cache holds ([SEED, sheet], CACHE_CROPS crops); "cached": the views and
+    # features of the feature cache, item i = cached sheet i
     items = np.asarray(items, np.int64).reshape(-1, 2)
-    n_detail = cache.boxes.shape[1] - 1 if mode == "cached" else DETAIL_CROPS
+    n_detail = DETAIL_CROPS if mode == "images" else CACHE_CROPS  # open_cache checked the crops
     views, keys = ([], []), []  # Global and detail rows: (view, sheet in batch, raster, fields)
     for g, (epoch, i) in enumerate(items):
         # Per-item seed: views do not depend on worker scheduling (exact resume)

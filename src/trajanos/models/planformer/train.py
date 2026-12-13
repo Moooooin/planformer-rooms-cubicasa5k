@@ -1,33 +1,112 @@
-"""Train PlanFormer through the stages of STAGE_ORDER, resuming automatically, save MODEL_PATH."""
+"""Train PlanFormer through RUN_STAGES of EXPERIMENT, resuming automatically; save MODEL_PATH."""
 
-RUN_SEED = 42  # Note: Study A repeats runs with several seeds; the data splits do not change
+import shutil
+import time
+
+import numpy as np
+import orjson
+import torch
+
+from trajanos.config import DATA_DIR
+from trajanos.core.errors import InvalidInput
+from trajanos.core.hashing import content_hash, hash_bytes
+from trajanos.core.telemetry import utc_now
+from trajanos.models import registry, shards
+from trajanos.models.planformer import data, engine
+from trajanos.models.planformer.cache_features import cache_meta, cache_sheets, weights_hash
+from trajanos.models.planformer.config import (
+    BACKBONE,
+    BACKBONE_LICENCE,
+    BACKBONE_WEIGHTS,
+    BATCH_SHEETS,
+    CACHE_SHEETS,
+    CHECKPOINT_DIR,
+    DATASET,
+    DATASET_DIR,
+    EXPERIMENT,
+    EXPERIMENTS,
+    FEATURE_CACHE,
+    FEATURE_DIR,
+    MODEL_PATH,
+    RUN_DIR,
+    RUN_NAME,
+    RUN_SEED,
+    STAGE_ORDER,
+    STAGES,
+    TRAIN_FRACTION,
+)
+from trajanos.models.planformer.model import build_model, stage_heads
+
+RUN_STAGES = STAGE_ORDER[:1]  # Note: PF-26 (M2) runs all of STAGE_ORDER once the M2 heads exist
+FROZEN_TESTS = DATA_DIR / "frozen" / "test_sets.json"  # Frozen test cases (research/datasets)
+PRINT_METRICS = ("wall_iou", "opening_iou", "junction_f1", "endpoint_f1", "select")
+
+
+def split_data(stage, split, index, manifest, backbone, weights):
+    """(mode, cache, sheets, values, cache id) of one split in a stage."""
+    # Every stage trains and validates on the sheets the feature cache holds (cache_sheets), so
+    # experiments see equal data; values: the item that loads each sheet (cache row or sheet)
+    n = min(CACHE_SHEETS[split], len(index.keys))
+    sheets = cache_sheets(len(index.keys), n)
+    frozen = backbone is not None and "backbone_top" not in STAGES[stage]["train"]
+    if FEATURE_CACHE and frozen and (split == "val" or STAGES[stage]["data"] == "cached"):
+        meta = cache_meta(split, manifest, n, weights, backbone.taps)
+        cache = data.open_cache(FEATURE_DIR, split, meta)  # Missing: run cache_features.py first
+        return "cached", cache, cache.sheets, np.arange(n), content_hash(meta)
+    images = split == "train" and STAGES[stage]["data"] == "images"
+    return "images" if images else "eval", None, sheets, sheets, None
+
+
+def backbone_parent(backbone):
+    """[[BACKBONE, sha256]] of the frozen backbone weights, registered once (BACKBONE_LICENCE)."""
+    if backbone is None:
+        return []
+    if not BACKBONE_WEIGHTS.is_file():  # torchvision keeps its weights in its own cache
+        BACKBONE_WEIGHTS.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(backbone.vit.state_dict(), BACKBONE_WEIGHTS)
+    digest = hash_bytes(BACKBONE_WEIGHTS)
+    if digest not in registry.read_index()["models"].get(BACKBONE, {}):
+        registry.register_model(BACKBONE, digest, BACKBONE_WEIGHTS, {"licence": BACKBONE_LICENCE})
+    return [[BACKBONE, digest]]
+
 
 if __name__ == "__main__":
-    # TODO PF-19 (M1): First training run: dense stage on cached features
-    # Data (splits by building from the manifest)
-    # How: manifest = shards.read_manifest(DATASET_DIR); shards.verify_dataset(DATASET_DIR,
-    # How: ("train", "val")) must be empty (a broken copy fails here, not mid-run)
-    # How: index per split = data.index_split; "cached" stages read FEATURE_DIR (meta must match
-    # How: backbone, weights hash and manifest hash, else run cache_features.py first)
-    # How: train loader over data.stage_items(n, epochs, RUN_SEED) sliced at the resumed item;
-    # How: val loader with mode "eval" (persistent workers, reused every epoch)
-    # Model
-    # How: model = model.build_model(heads of the stages so far); torch.manual_seed(RUN_SEED)
-    # How: optimizer, scheduler = engine.make_optimizer(model, stage, total_steps)
-    # Resume
-    # How: path = engine.latest_checkpoint(); if path: state = engine.load_checkpoint(...) and the
-    # How: stage loop starts at state["stage"]; a finished stage is never rerun
-    # Training (one print per epoch: stage, epoch, every loss part, val metrics, minutes)
-    # How: engine.train_epoch then engine.evaluate on val; best val metric of the stage (dense:
-    # How: mean of wall IoU and junction F1) kept as CHECKPOINT_DIR / f"best-{stage}.pt"
-    # Final test + save
-    # How: best weights of the last stage; test split once per finished configuration
-    # How: torch.save(model.state_dict(), MODEL_PATH)
-    # How: models.registry.register_model("planformer", version, MODEL_PATH, meta) with metrics,
-    # How: datasets [manifest hash], data_licences [manifest["licence"]], parents [[BACKBONE,
-    # How: weights sha256]] (the backbone weights registered once with BACKBONE_LICENCE), stage
-    # How: list and config snapshot; the effective licence stays "unknown" until OD-05 is decided
-    # Test: TR-PF-01
+    # Run folder: experiment, seed and effective settings; a finished run is never trained again
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    if (RUN_DIR / "result.json").is_file():
+        print(f"{RUN_NAME} is finished, see {RUN_DIR / 'result.json'}")
+        raise SystemExit(0)
+    settings = orjson.loads(orjson.dumps({
+        "experiment": EXPERIMENT, "seed": RUN_SEED, "overrides": EXPERIMENTS[EXPERIMENT],
+        "stages": RUN_STAGES, "settings": engine.config_snapshot(),
+    }))
+    if (RUN_DIR / "settings.json").is_file():  # Resumed: settings change only with a new run
+        started = orjson.loads((RUN_DIR / "settings.json").read_bytes())
+        changed = sorted(k for k, v in settings["settings"].items()
+                         if started["settings"].get(k) != v)
+        if changed or any(started[k] != settings[k] for k in ("experiment", "seed", "stages")):
+            raise InvalidInput(f"run {RUN_DIR} was started with other settings {changed}; a new "
+                               f"configuration needs a new experiment entry (commit)")
+    else:
+        engine.write_json(RUN_DIR / "settings.json", settings | {"started_at": utc_now()})
+    started_at = orjson.loads((RUN_DIR / "settings.json").read_bytes())["started_at"]
+
+    # Data (splits by building from the manifest; a broken copy fails here, not mid-run)
+    manifest = shards.read_manifest(DATASET_DIR)
+    problems = shards.verify_dataset(DATASET_DIR, ("train", "val"), manifest)
+    if problems:
+        raise InvalidInput(f"{DATASET_DIR} has {len(problems)} problems, copy it again: "
+                           f"{problems[:5]}")
+    index = {split: data.index_split(DATASET_DIR, split) for split in ("train", "val")}
+
+    # Frozen test cases never reach training or validation (data/frozen/test_sets.json)
+    frozen = orjson.loads(FROZEN_TESTS.read_bytes()) if FROZEN_TESTS.is_file() else {}
+    used = np.concatenate([shards.key_buildings(i.keys) for i in index.values()])
+    leaked = sorted(set(used.tolist()).intersection(frozen.get(DATASET, {}).get("cases", ())))
+    if leaked:
+        raise InvalidInput(f"{len(leaked)} frozen test buildings of {DATASET} are in train or "
+                           f"val: {leaked[:5]}")
+
     # TODO PF-26 (M2): Staged training: heads individually, then joint with selective fine-tuning
     # How: for stage in STAGE_ORDER: model gains the stage's heads (strict=False load of earlier
     # How: weights); set_trainable to STAGES[stage]["train"]; fresh optimizer per stage
@@ -36,6 +115,7 @@ if __name__ == "__main__":
     # How: layer-wise decay; all main losses; best by mean of room F1, line F1, dimension F1
     # How: each finished stage's best weights registered as its own version (ablation baseline)
     # Test: TR-PF-02, TU-PF-23
+
     # TODO PF-33 (M3): Loss-scale probe, auxiliary stage and documented ablations
     # How: before each stage: LOSS_PROBE_STEPS steps without update, mean of every part printed
     # How: and written to the run ledger (research/experiments/tracking.py) with LOSS_WEIGHTS
@@ -44,4 +124,115 @@ if __name__ == "__main__":
     # How: data, steps and seeds; results reported per term (plan 4.1: scaling and ablations)
     # How: after training: quality.fit_quality on train / val -> QUALITY_PATH, hash in meta
     # Test: TU-PF-42
-    raise NotImplementedError
+
+    # Resume: the newest checkpoint of this run (local disk or Drive); finished stages never rerun
+    path = engine.latest_checkpoint()
+    resume = orjson.loads(path.with_suffix(".json").read_bytes())["stage"] if path else None
+    for stage in RUN_STAGES[RUN_STAGES.index(resume) if resume else 0 :]:
+        # Model: heads of the stages so far
+        torch.manual_seed(RUN_SEED)
+        model = build_model(stage_heads(RUN_STAGES[: RUN_STAGES.index(stage) + 1]),
+                            backbone=BACKBONE)
+        weights = weights_hash(model.backbone) if model.backbone is not None else None
+
+        # Data: the cached sheet subset; TRAIN_FRACTION keeps whole buildings at equal steps
+        mode, cache, sheets, values, cache_id = split_data(stage, "train", index["train"],
+                                                           manifest, model.backbone, weights)
+        val_mode, val_cache, _, val_values, _ = split_data(stage, "val", index["val"], manifest,
+                                                           model.backbone, weights)
+        kept = np.flatnonzero(data.building_subset(index["train"].keys[sheets], TRAIN_FRACTION))
+        epochs = round(STAGES[stage]["epochs"] / TRAIN_FRACTION)
+        every = round(1 / TRAIN_FRACTION)  # Evaluate at the steps of a full-data run
+        epoch_items = len(kept) - len(kept) % BATCH_SHEETS
+        if epoch_items == 0:
+            raise InvalidInput(f"{len(kept)} training sheets, fewer than BATCH_SHEETS")
+        items = data.stage_items(len(kept), epochs, RUN_SEED)
+        items[:, 1] = values[kept][items[:, 1]]
+
+        # Optimisation: AdamW with warm-up cosine over the stage's steps, EMA of the weights
+        optimizer, scheduler = engine.make_optimizer(model, stage,
+                                                     epochs * epoch_items // BATCH_SHEETS)
+        _, _, scaler = engine.amp_settings()
+        ema = engine.make_ema(model)
+        state = engine.new_state(stage, epoch_items, manifest["hash"], cache_id)
+        if resume == stage:
+            state = engine.load_checkpoint(path, model, optimizer, scheduler, scaler, ema)
+            found = (state["manifest"], state["cache"], state["epoch_items"])
+            if found != (manifest["hash"], cache_id, epoch_items):
+                raise InvalidInput(f"checkpoint {path} was trained on other data {found}; move it "
+                                   f"away to start fresh")
+        resume = None
+
+        # Loaders: train items sliced at the resumed item; val workers reused every epoch
+        loader = iter(data.make_loader(index["train"], items[state["item"] :], mode, True, cache))
+        val_items = np.stack([np.zeros_like(val_values), val_values], axis=1)
+        val_loader = data.make_loader(index["val"], val_items, val_mode, False, val_cache)
+        eval_model = ema.module if ema is not None else model  # Selected weights: EMA if enabled
+
+        # Training (one print per evaluated epoch); a checkpoint saved at an epoch end is evaluated
+        # again after a resume, because the session may have closed before its evaluation
+        pending = state["epoch"] > 0 and state["item"] % epoch_items == 0
+        tick = time.monotonic()
+        while pending or state["epoch"] < epochs:
+            parts = {} if pending else engine.train_epoch(model, loader, optimizer, scheduler,
+                                                          scaler, stage, state, ema)
+            pending = False
+            if state["epoch"] % every and state["epoch"] < epochs:
+                continue
+            metrics = engine.evaluate(eval_model, val_loader, stage)
+            best = state["best"] is None or metrics["select"] > state["best"]
+            if best:  # Selection on val only (SELECT[stage])
+                state["best"] = metrics["select"]
+                engine.save_checkpoint(CHECKPOINT_DIR / f"best-{stage}.pt", model, optimizer,
+                                       scheduler, scaler, state, ema)
+            record = {
+                "experiment": EXPERIMENT, "seed": RUN_SEED, "stage": stage,
+                "epoch": state["epoch"], "epochs": epochs, "step": state["step"],
+                "train": {k: v for k, v in parts.items() if k != "skipped"}, "val": metrics,
+                "skipped": parts.get("skipped", 0), "skipped_total": state["skipped"],
+                "best": best, "minutes": (time.monotonic() - tick) / 60, "at": utc_now(),
+            }
+            with open(RUN_DIR / "metrics.jsonl", "ab") as file:
+                file.write(orjson.dumps(record) + b"\n")
+            print(f"{stage} epoch {state['epoch']}/{epochs}  "
+                  + "  ".join(f"{k} {v:.4f}" for k, v in record["train"].items())
+                  + "  |  val " + "  ".join(f"{k} {metrics[k]:.4f}" for k in PRINT_METRICS)
+                  + f"  |  skipped {record['skipped']}  {record['minutes']:.1f} min"
+                  + ("  best" if best else ""))
+            tick = time.monotonic()
+
+    # Final weights: the best checkpoint of the last stage (EMA weights if enabled), on val
+    best_ckpt = torch.load(engine.latest_checkpoint(f"best-{stage}"), map_location="cpu",
+                           weights_only=True)
+    weights_state = best_ckpt["model"]
+    if best_ckpt["ema"] is not None:  # AveragedModel keys: "module.<name>" and "n_averaged"
+        weights_state = {k.removeprefix("module."): v for k, v in best_ckpt["ema"].items()
+                         if k.startswith("module.")}
+    model.load_state_dict(weights_state)
+    metrics = engine.evaluate(model, val_loader, stage)
+    # Test split: once per finished configuration by research/experiments/planformer_test_split.py
+    # (frozen-test guard of research/datasets; the product never imports research)
+
+    # Save + register: the effective licence is the most restrictive of own, backbone and data
+    version = f"{RUN_NAME}-{started_at[:19].replace('-', '').replace(':', '')}"
+    entry = registry.read_index()["models"].get("planformer", {}).get(version)
+    if entry is None:  # A session that closed after registering does not register twice
+        MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(model.state_dict(), MODEL_PATH)
+        weights_file = MODEL_PATH.parent / "versions" / f"{version}.pt"  # Never overwritten
+        weights_file.parent.mkdir(exist_ok=True)
+        shutil.copyfile(MODEL_PATH, weights_file)
+        entry = registry.register_model("planformer", version, weights_file, {
+            "licence": "product_ok", "data_licences": [manifest["licence"]],
+            "datasets": [manifest["hash"]], "parents": backbone_parent(model.backbone),
+            "metrics": metrics, "stages": list(RUN_STAGES), "experiment": EXPERIMENT,
+            "seed": RUN_SEED, "run_dir": str(RUN_DIR), "config": engine.config_snapshot(),
+        })
+    engine.write_json(RUN_DIR / "result.json", {
+        "version": version, "weights": entry["path"], "sha256": entry["sha256"],
+        "licence": entry["licence"], "metrics": metrics, "stages": list(RUN_STAGES),
+        "finished_at": utc_now(),
+    })
+    engine.wait_mirror()  # Drive copies are complete before the session may close
+    print(f"Final {RUN_NAME}: planformer {version} ({entry['licence']})  "
+          + "  ".join(f"{k} {metrics[k]:.4f}" for k in PRINT_METRICS))

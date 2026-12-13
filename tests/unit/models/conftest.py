@@ -1,12 +1,18 @@
-"""Tiny PlanFormer shard datasets: FX-02 drawn on small sheets (the pf fixture)."""
+"""Tiny PlanFormer shard datasets (FX-02 on small sheets, pf) and tiny train.py runs (pf_train)."""
 
 import math
+import runpy
 from collections import namedtuple
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
-from trajanos.models import shards
+import trajanos.config
+from trajanos.models import registry, shards
+from trajanos.models.planformer import cache_features, config, data, engine
+from trajanos.models.planformer import model as model_module
 
 TINY_PX_PER_M = 36.0  # Tiny sheets: FX-02 at 1:100 and 91.44 dpi; partition 0.115 m -> 4 px
 TINY_MARGINS = ((64, 64), (48, 80), (80, 44), (60, 72), (72, 56), (56, 60))  # Sheet px offsets
@@ -156,7 +162,7 @@ def tiny_dataset(root, counts):
         name = f"shard-{split}-00000.tar"
         entries[name] = shards.write_shard(root / name, samples) | {"split": split}
     meta = {"dataset": "tiny", "code": "test", "generator": {"config_hash": "", "seed": 0},
-            "licence": "own"}
+            "licence": "product_ok"}
     shards.write_manifest(root, entries, buildings, meta)
     return root
 
@@ -165,3 +171,52 @@ def tiny_dataset(root, counts):
 def pf():
     """Tiny-sheet loaders: pf.labels (FX-02 labels by a point map), pf.sample, pf.dataset."""
     return Tiny(fx02_labels, tiny_sample, tiny_dataset)
+
+
+# Tiny train.py runs on the CPU: 64 px views, 2 sheets per step, no backbone, 2 epochs
+TINY_SPLITS = {"train": 6, "val": 2, "test": 2}  # Sheets (one building each) per split
+TINY_DATA = {"IMAGE_SIZE": 64, "NUM_WORKERS": 0, "BATCH_SHEETS": 2, "DETAIL_CROPS": 1}
+TINY_CONFIG = TINY_DATA | {"BACKBONE": "none", "CACHE_SHEETS": {"train": 6, "val": 2},
+                           "DATASET": "tiny"}
+TINY_ENGINE = {"WARMUP_STEPS": 2, "LR": 3e-3, "EMA_DECAY": 0.9,
+               "CHECKPOINT_MINUTES": 0}  # A checkpoint after every step
+
+
+@pytest.fixture
+def pf_train(pf, tmp_path, monkeypatch):
+    """Tiny train.py set-up in tmp_path: .dataset folder, .use(name) for the paths of one run,
+    .run() executing train.py as __main__ in this process (CPU)."""
+    dataset = tmp_path / "data" / "datasets" / "tiny"
+    dataset.mkdir(parents=True)
+    tiny_dataset(dataset, TINY_SPLITS)
+    for module in (data, engine, model_module, cache_features):
+        monkeypatch.setattr(module, "DEVICE", torch.device("cpu"))
+    for name, value in TINY_DATA.items():
+        monkeypatch.setattr(data, name, value)
+    for name, value in TINY_CONFIG.items():
+        monkeypatch.setattr(config, name, value)
+    for name, value in TINY_ENGINE.items():
+        monkeypatch.setattr(engine, name, value)
+        monkeypatch.setattr(config, name, value)
+    monkeypatch.setitem(config.STAGES["dense"], "epochs", 2)
+    monkeypatch.setattr(config, "DATASET_DIR", dataset)
+    monkeypatch.setattr(trajanos.config, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(engine, "DRIVE_DIR", tmp_path / "no-drive")
+
+    def use(name):
+        """Point checkpoints, run folder, weights and registry of train.py at tmp_path / name."""
+        root = tmp_path / name
+        for module in (config, engine):
+            monkeypatch.setattr(module, "CHECKPOINT_DIR", root / "checkpoints")
+        monkeypatch.setattr(engine, "MIRROR_DIR", root / "mirror")
+        monkeypatch.setattr(config, "RUN_DIR", root / "run")
+        monkeypatch.setattr(config, "MODEL_PATH", root / "models" / "planformer" / "planformer.pt")
+        monkeypatch.setattr(registry, "MODEL_DIR", root / "models")
+        monkeypatch.setattr(registry, "REGISTRY_PATH", root / "models" / "registry.json")
+        return root
+
+    def run():
+        """Execute train.py as a script with the patched settings."""
+        runpy.run_module("trajanos.models.planformer.train", run_name="__main__")
+
+    return SimpleNamespace(dataset=dataset, use=use, run=run, root=tmp_path)

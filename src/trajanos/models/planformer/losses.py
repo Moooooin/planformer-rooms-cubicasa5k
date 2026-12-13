@@ -10,13 +10,16 @@ from trajanos.models.planformer.config import (
     FOCAL_BETA,
     LOSS_WEIGHTS,
     OFFSET_WEIGHT,
+    PEAK_STRIDE,
     STAGES,
 )
+from trajanos.models.planformer.data import peak_targets
+from trajanos.models.shards import TARGET_STRIDE
 
 # Loss term -> the output field it needs; a head that did not run skips its terms
 TERM_OUTPUT = {
     "seg": "dense",
-    "junction": "dense",
+    "junction": "peak",
     "vector": "line_seg",
     "annotation": "anno_box",
     "topology": "rel_logit",
@@ -43,28 +46,31 @@ def seg_loss(dense, target, valid=None):
     return bce + DICE_WEIGHT * (1 - dice.mean())
 
 
-def junction_loss(dense, target, peaks, valid=None):
+def junction_loss(peak, peaks, valid=None):
     """L_junction = penalty-reduced focal loss of both heatmaps + OFFSET_WEIGHT * offset L1."""
-    # Focal loss (CornerNet / CenterNet): positives are the cells of 255, exactly one per point
-    z = dense[:, 2:4].float()  # [Nd, 2, h, w] junction and endpoint logits
-    y = target[:, 2:4].float() / 255
-    pos = target[:, 2:4] == 255
-    m = 1.0 if valid is None else valid.float()  # [Nd, 1, h, w], 0 = ignore
+    # Focal loss (CornerNet / CenterNet) on the PEAK_STRIDE grid: targets rendered from the exact
+    # points (data.peak_targets); positives are the cells of 255, exactly one per point
+    z = peak[:, :2].float()  # [Nd, 2, H, W] junction and endpoint logits
+    h, w = z.shape[-2:]
+    target = peak_targets(peaks, h, w)
+    y = target / 255
+    pos = target == 255
+    m = 1.0 if valid is None else F.interpolate(valid.float(), size=(h, w))  # 0 = ignore
     p = torch.sigmoid(z)
     l_pos = -((1 - p) ** FOCAL_ALPHA) * F.logsigmoid(z)  # logsigmoid: log p without a clamp
     l_neg = -((1 - y) ** FOCAL_BETA) * p**FOCAL_ALPHA * F.logsigmoid(-z)  # log(1 - p)
     focal = (torch.where(pos, l_pos, l_neg) * m).sum() / (pos * m).sum().clamp(min=1)
 
-    # Offsets at the peak cells only: peak channel c has dx at channel 4 + 2c and dy at 5 + 2c
-    h, w = dense.shape[-2:]
+    # Offsets at the peak cells only: peak channel c has dx at channel 2 + 2c and dy at 3 + 2c
     keep = peaks[..., 2] >= 0  # [Nd, P], padding rows are -1
-    cell = peaks[..., :2].floor()  # [Nd, P, 2] x, y of the cell that contains the peak
+    xy = peaks[..., :2] * (TARGET_STRIDE // PEAK_STRIDE)  # Target cells -> heatmap cells
+    cell = xy.floor()  # [Nd, P, 2] x, y of the cell that contains the peak
     col = cell[..., 0].long().clamp(0, w - 1)
     row = cell[..., 1].long().clamp(0, h - 1)
-    n = torch.arange(len(peaks), device=dense.device)[:, None, None]  # [Nd, 1, 1]
-    c = 4 + 2 * peaks[..., 2:3].long().clamp(min=0) + torch.arange(2, device=dense.device)
-    pred = torch.sigmoid(dense[n, c, row[..., None], col[..., None]].float())  # [Nd, P, 2]
-    err = (pred - (peaks[..., :2] - cell)).abs() * keep[..., None]
+    n = torch.arange(len(peaks), device=peak.device)[:, None, None]  # [Nd, 1, 1]
+    c = 2 + 2 * peaks[..., 2:3].long().clamp(min=0) + torch.arange(2, device=peak.device)
+    pred = torch.sigmoid(peak[n, c, row[..., None], col[..., None]].float())  # [Nd, P, 2]
+    err = (pred - (xy - cell)).abs() * keep[..., None]
     offset = err.sum() / (2 * keep.sum()).clamp(min=1)  # Mean over the x and y of all peaks
     return focal + OFFSET_WEIGHT * offset
 
@@ -195,7 +201,7 @@ def total_loss(outputs, batch, matches, stage, teacher=None, weights=None):
         if term == "seg":
             parts[term] = seg_loss(outputs.dense, batch.dense)
         elif term == "junction":
-            parts[term] = junction_loss(outputs.dense, batch.dense, batch.peaks)
+            parts[term] = junction_loss(outputs.peak, batch.peaks)
         elif term == "vector":
             parts[term] = vector_loss(outputs, batch, matches)
         elif term == "annotation":

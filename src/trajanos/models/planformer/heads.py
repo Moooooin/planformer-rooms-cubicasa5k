@@ -3,6 +3,7 @@
 import math
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from trajanos.models.planformer.config import (
@@ -11,14 +12,18 @@ from trajanos.models.planformer.config import (
     FPN_DIMS,
     HEATMAP_PRIOR,
     MASK_PRIOR,
+    PEAK_CHANNELS,
+    PEAK_DIM,
+    STEM_DIMS,
+    STEM_LATERALS,
 )
 
 
 class DenseHead(nn.Module):
-    """Wall and opening masks, junction and endpoint heatmaps with sub-cell offsets on P4."""
+    """Wall and opening masks on P4; junction and endpoint heatmaps with offsets at stride 2."""
 
     def __init__(self):
-        """Two conv blocks and a 1x1 output of len(DENSE_CHANNELS) channels with prior biases."""
+        """Mask branch on P4 and a stride-2 peak branch on upsampled P4 plus the stem's s2 map."""
         super().__init__()
         self.blocks = nn.Sequential(
             nn.Conv2d(FPN_DIMS[0], DENSE_DIM, 3, padding=1),
@@ -30,16 +35,34 @@ class DenseHead(nn.Module):
         )
         self.out = nn.Conv2d(DENSE_DIM, len(DENSE_CHANNELS), 1)
 
-        # Output init: small weights so every pixel starts at its prior (RetinaNet / CenterNet)
-        nn.init.normal_(self.out.weight, std=0.01)
-        with torch.no_grad():
-            self.out.bias.zero_()  # Offsets: sigmoid 0.5 = cell centre
-            self.out.bias[:2] = math.log(MASK_PRIOR / (1 - MASK_PRIOR))  # logit(0.05) = -2.94
-            self.out.bias[2:4] = math.log(HEATMAP_PRIOR / (1 - HEATMAP_PRIOR))  # -4.60
+        # Peaks at stride 2: the two face junctions of a thin wall stay >= 2 cells apart there
+        self.peak_reduce = nn.Conv2d(DENSE_DIM, PEAK_DIM, 1)
+        self.peak_lat = nn.Conv2d(STEM_DIMS[0], PEAK_DIM, 1)
+        self.peak_blocks = nn.Sequential(
+            nn.Conv2d(PEAK_DIM, PEAK_DIM, 3, padding=1),
+            nn.GroupNorm(8, PEAK_DIM),
+            nn.GELU(),
+            nn.Conv2d(PEAK_DIM, PEAK_DIM, 3, padding=1),
+            nn.GroupNorm(8, PEAK_DIM),
+            nn.GELU(),
+        )
+        self.peak_out = nn.Conv2d(PEAK_DIM, len(PEAK_CHANNELS), 1)
 
-    def forward(self, p4):
-        """Logits [N, len(DENSE_CHANNELS), H / 4, W / 4]; offsets raw (sigmoid in loss, decode)."""
-        return self.out(self.blocks(p4))  # Run on detail views only (global views have no targets)
+        # Output init: small weights so every pixel starts at its prior (RetinaNet / CenterNet)
+        for out in (self.out, self.peak_out):
+            nn.init.normal_(out.weight, std=0.01)
+        with torch.no_grad():
+            self.out.bias.fill_(math.log(MASK_PRIOR / (1 - MASK_PRIOR)))  # logit(0.05) = -2.94
+            self.peak_out.bias.zero_()  # Offsets: sigmoid 0.5 = cell centre
+            self.peak_out.bias[:2] = math.log(HEATMAP_PRIOR / (1 - HEATMAP_PRIOR))  # -4.60
+
+    def forward(self, p4, s2):
+        """Mask logits [N, 2, H / 4, W / 4] and peak logits [N, 6, H / 2, W / 2] (offsets raw)."""
+        h = self.blocks(p4)  # Run on detail views only (global views have no dense targets)
+        x = F.interpolate(self.peak_reduce(h), size=s2.shape[-2:])
+        if STEM_LATERALS:
+            x = x + self.peak_lat(s2)
+        return self.out(h), self.peak_out(self.peak_blocks(x))
 
 
 def ms_deform_attn(value, shapes, loc, weights):

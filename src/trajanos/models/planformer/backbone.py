@@ -16,6 +16,7 @@ from trajanos.models.planformer.config import (
     PIXEL_MEAN,
     PIXEL_STD,
     STEM_DIMS,
+    STEM_LATERALS,
 )
 
 
@@ -135,9 +136,10 @@ class CNNStem(nn.Module):
         )
 
     def forward(self, x):
-        """Maps at strides 4 and 8: [N, STEM_DIMS[1], H / 4, W / 4], [N, STEM_DIMS[2], ...]."""
-        s4 = self.s4(self.s2(x))  # Unnormalised grey view in [0, 1], 1 channel
-        return s4, self.s8(s4)
+        """Maps at strides 2, 4 and 8: [N, STEM_DIMS[0], H / 2, W / 2], [N, STEM_DIMS[1], ...]."""
+        s2 = self.s2(x)  # Unnormalised grey view in [0, 1], 1 channel
+        s4 = self.s4(s2)
+        return s2, s4, self.s8(s4)
 
 
 class Fusion(nn.Module):
@@ -165,7 +167,7 @@ class Fusion(nn.Module):
 
     def forward(self, maps, stem, view, box, rot, sheet, scale):
         """Pyramid [P4, P8, P16, P32] of all views; detail views get their global view's context."""
-        s4, s8 = stem
+        _, s4, s8 = stem
         x16 = torch.cat(maps, dim=1) if maps else s8
         p16 = self.mix(x16) + self.view_embed(view)[:, :, None, None]  # [N, 256, S / 16, S / 16]
 
@@ -179,8 +181,9 @@ class Fusion(nn.Module):
         use = (view == 1) & same.any(dim=1)  # Detail rows whose global view is in the batch
         p16 = p16 + use[:, None, None, None] * self.ctx(c)
 
-        # Top-down (size= instead of a factor of 2 keeps odd map sizes aligned)
+        # Top-down with the stem laterals (size= instead of a factor of 2 keeps odd sizes aligned)
         p32 = self.down32(p16)  # [N, 256, S / 32, S / 32]
-        p8 = self.smooth8(F.interpolate(self.up16(p16), size=s8.shape[-2:]) + self.lat8(s8))
-        p4 = self.smooth4(F.interpolate(self.up8(p8), size=s4.shape[-2:]) + self.lat4(s4))
+        lat8, lat4 = (self.lat8(s8), self.lat4(s4)) if STEM_LATERALS else (0, 0)
+        p8 = self.smooth8(F.interpolate(self.up16(p16), size=s8.shape[-2:]) + lat8)
+        p4 = self.smooth4(F.interpolate(self.up8(p8), size=s4.shape[-2:]) + lat4)
         return [p4, p8, p16, p32]

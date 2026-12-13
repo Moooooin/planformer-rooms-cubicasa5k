@@ -96,6 +96,11 @@ def sheet_key(building, sheet, variant=0):
     return key
 
 
+def key_buildings(keys):
+    """Building id of every sheet key [N] (the part of sheet_key before sheet and variant)."""
+    return np.array([str(key).rsplit("_", 2)[0] for key in keys], dtype=str)
+
+
 def encode_sample(sample):
     """Encoded sample {"key", "payloads": {member: bytes}} of a sample dict (write_shard input)."""
     validate_sample(sample)

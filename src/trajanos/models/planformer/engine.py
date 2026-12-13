@@ -22,6 +22,7 @@ from trajanos.models.planformer import config
 from trajanos.models.planformer.backbone import set_trainable
 from trajanos.models.planformer.config import (
     AMP,
+    AUGMENT,
     BACKBONE_LR_SCALE,
     CHECKPOINT_DIR,
     CHECKPOINT_MINUTES,
@@ -38,6 +39,7 @@ from trajanos.models.planformer.config import (
     MIRROR_DIR,
     NMS_KERNEL,
     PEAK_MIN,
+    PEAK_STRIDE,
     PEAK_TOL,
     PRINT_STEPS,
     ROOM_GRID,
@@ -52,6 +54,7 @@ from trajanos.models.planformer.config import (
 from trajanos.models.planformer.data import gpu_augment
 from trajanos.models.planformer.losses import total_loss
 from trajanos.models.planformer.matching import match_all
+from trajanos.models.shards import TARGET_STRIDE
 
 # Training state of a stage (plain values, saved in every checkpoint): stage, epoch (finished
 # epochs), step (optimiser steps = scheduler steps), item (rows of data.stage_items done),
@@ -129,7 +132,7 @@ def train_epoch(model, loader, optimizer, scheduler, scaler, stage, state, ema=N
     # loader: an iterator over the stage's batches, kept across epochs (persistent workers); the
     # epoch ends after state["epoch_items"] rows; checkpoint every CHECKPOINT_MINUTES and at the end
     trainable = set_trainable(model, STAGES[stage]["train"])
-    augment = STAGES[stage]["data"] != "cached"  # Cached features came from un-augmented views
+    augment = AUGMENT and STAGES[stage]["data"] == "images"  # Cached views stay un-augmented
     generator = torch.Generator(DEVICE)
     sums, steps, skipped, saved = {}, 0, 0, time.monotonic()
     for batch in loader:
@@ -187,25 +190,26 @@ def train_epoch(model, loader, optimizer, scheduler, scaler, stage, state, ema=N
     return means | {"skipped": skipped}
 
 
-def dense_counts(dense, batch):
-    """Integer counts of the dense metrics of one batch: mask IoU parts, peak matches per type."""
-    masks, xy, score, channel = decode_dense(dense)
+def dense_counts(dense, peak, batch):
+    """Integer counts [Nd, 2] per detail view: mask IoU parts and peak matches per type."""
+    masks, xy, score, channel = decode_dense(dense, peak)
     pred = masks > MASK_THRESHOLD  # Shared rule: sigmoid > MASK_THRESHOLD
     true = batch.dense[:, :2] >= MASK_THRESHOLD * 255  # Covered share of the cell
-    counts = {"inter": (pred & true).sum(dim=(0, 2, 3)), "union": (pred | true).sum(dim=(0, 2, 3))}
+    counts = {"inter": (pred & true).sum(dim=(2, 3)).cpu().numpy(),
+              "union": (pred | true).sum(dim=(2, 3)).cpu().numpy()}
 
     # Peaks: maximum matching within PEAK_TOL cells per view and type (Hungarian on the host)
     found = torch.cat([xy, score[..., None], channel[..., None].to(xy.dtype)], dim=2).cpu().numpy()
     peaks = batch.peaks.cpu().numpy()
-    tp, n_pred, n_true = np.zeros(2, np.int64), np.zeros(2, np.int64), np.zeros(2, np.int64)
-    for p_view, t_view in zip(found, peaks, strict=True):
+    tp, n_pred, n_true = (np.zeros((len(peaks), 2), np.int64) for _ in range(3))
+    for v, (p_view, t_view) in enumerate(zip(found, peaks, strict=True)):
         for c in (0, 1):
             p = p_view[(p_view[:, 2] > 0) & (p_view[:, 3] == c), :2]
             t = t_view[t_view[:, 2] == c, :2]
             cost = np.linalg.norm(p[:, None] - t[None], axis=2)  # [Np, Nt] cells
-            tp[c] += len(matched_pairs(cost, PEAK_TOL)[0])
-            n_pred[c] += len(p)
-            n_true[c] += len(t)
+            tp[v, c] = len(matched_pairs(cost, PEAK_TOL)[0])
+            n_pred[v, c] = len(p)
+            n_true[v, c] = len(t)
     return counts | {"peak_tp": tp, "peak_pred": n_pred, "peak_true": n_true}
 
 
@@ -249,7 +253,7 @@ def polygon_masks(xy, valid, size):
 
 
 def room_counts(outputs, batch):
-    """Integer counts of the room metrics of one batch: matches at ROOM_IOU, correct types."""
+    """Integer counts [G] per global view: room matches at ROOM_IOU and correct types."""
     keep, vertex, room_type, _ = room_rings(outputs.poly_logit, outputs.poly_corner)
     g, q, v, _ = outputs.poly_xy[-1].shape
     pred = polygon_masks(outputs.poly_xy[-1].flatten(0, 1), vertex.flatten(0, 1), ROOM_GRID)
@@ -263,55 +267,72 @@ def room_counts(outputs, batch):
 
     keep, room_type = keep.cpu().numpy(), room_type.cpu().numpy()
     true_type = batch.room_type.cpu().numpy()
-    tp = n_pred = n_true = type_ok = 0
+    counts = {name: np.zeros(g, np.int64) for name in
+              ("room_tp", "room_pred", "room_true", "room_type_ok")}
     for view in range(g):
         rows, cols = np.flatnonzero(keep[view]), np.flatnonzero(true_type[view] >= 0)
         r, c = matched_pairs(1 - iou[view][np.ix_(rows, cols)], 1 - ROOM_IOU)
-        tp, n_pred, n_true = tp + len(r), n_pred + len(rows), n_true + len(cols)
-        type_ok += int((room_type[view][rows[r]] == true_type[view][cols[c]]).sum())
-    return {"room_tp": tp, "room_pred": n_pred, "room_true": n_true, "room_type_ok": type_ok}
+        counts["room_tp"][view], counts["room_pred"][view] = len(r), len(rows)
+        counts["room_true"][view] = len(cols)
+        counts["room_type_ok"][view] = (room_type[view][rows[r]] == true_type[view][cols[c]]).sum()
+    return counts
 
 
 def f1_metrics(name, tp, n_pred, n_true):
-    """Precision, recall and F1 of matched counts, keyed by name."""
-    return {f"{name}_precision": tp / max(n_pred, 1), f"{name}_recall": tp / max(n_true, 1),
-            f"{name}_f1": 2 * tp / max(n_pred + n_true, 1)}
+    """Precision, recall and F1 of matched counts, keyed by name (scalars or arrays)."""
+    return {f"{name}_precision": tp / np.maximum(n_pred, 1),
+            f"{name}_recall": tp / np.maximum(n_true, 1),
+            f"{name}_f1": 2 * tp / np.maximum(n_pred + n_true, 1)}
+
+
+def count_metrics(counts):
+    """Task metrics of summed counts; arrays with a leading dim (bootstrap draws) give arrays."""
+    metrics = {}
+    if "inter" in counts:
+        for c, name in enumerate(("wall", "opening")):
+            union = np.maximum(counts["union"][..., c], 1)
+            metrics[f"{name}_iou"] = counts["inter"][..., c] / union
+        for c, name in enumerate(("junction", "endpoint")):
+            metrics |= f1_metrics(name, *(counts[k][..., c] for k in
+                                          ("peak_tp", "peak_pred", "peak_true")))
+    if "room_tp" in counts:
+        metrics |= f1_metrics("room", counts["room_tp"], counts["room_pred"], counts["room_true"])
+        metrics["room_type_acc"] = counts["room_type_ok"] / np.maximum(counts["room_tp"], 1)
+    return metrics
 
 
 @torch.inference_mode()
-def evaluate(model, loader, stage):
-    """Validation metrics of a stage: losses plus the task metrics of its heads."""
-    # Losses: mean over batches; metrics: integer counts over the whole split, then the ratios;
-    # "select" = mean of SELECT[stage] (dense: wall IoU and junction F1)
+def evaluate(model, loader, stage, sheets=False):
+    """Validation metrics of a stage; sheets=True also returns the counts per sheet key."""
+    # Losses: mean over batches; metrics: integer counts per sheet, summed over the split, then
+    # the ratios (count_metrics); "select" = mean of SELECT[stage] (dense: wall IoU, junction F1)
     model.eval()
-    sums, counts, batches = {}, {}, 0
+    sums, total, per_sheet, batches = {}, {}, {}, 0
     for batch in loader:
         b = to_device(batch)
         out, _, parts = forward_losses(model, b, b.image, stage)
         sums |= {k: sums.get(k, 0) + v for k, v in parts.items()}
         batches += 1
-        new = {}
-        if out.dense is not None:
-            new |= dense_counts(out.dense, b)
-        if out.poly_xy is not None:
-            new |= room_counts(out, b)
-        counts |= {k: counts.get(k, 0) + v for k, v in new.items()}
 
-    # One transfer of the device sums and counts
+        # Counts per view: summed over the split, and per sheet that owns the view if asked
+        owners = []
+        if out.dense is not None:
+            owners.append((batch.view == 1, dense_counts(out.dense, out.peak, b)))
+        if out.poly_xy is not None:
+            owners.append((batch.view == 0, room_counts(out, b)))
+        for rows, counts in owners:
+            total |= {k: total.get(k, 0) + v.sum(axis=0) for k, v in counts.items()}
+            if sheets:
+                for v, key in enumerate(np.array(batch.keys)[batch.sheet[rows].numpy()]):
+                    sheet = per_sheet.setdefault(key, {})
+                    sheet |= {k: sheet.get(k, 0) + values[v] for k, values in counts.items()}
+
+    # One transfer of the device loss sums; ratios of the summed counts
     metrics = dict(zip(sums, (torch.stack(list(sums.values())) / max(batches, 1)).tolist(),
                        strict=True)) if sums else {}
-    counts = {k: v.tolist() if isinstance(v, torch.Tensor) else v for k, v in counts.items()}
-    if "inter" in counts:
-        for c, name in enumerate(("wall", "opening")):
-            metrics[f"{name}_iou"] = counts["inter"][c] / max(counts["union"][c], 1)
-        for c, name in enumerate(("junction", "endpoint")):
-            metrics |= f1_metrics(name, *(int(counts[k][c]) for k in
-                                          ("peak_tp", "peak_pred", "peak_true")))
-    if "room_tp" in counts:
-        metrics |= f1_metrics("room", counts["room_tp"], counts["room_pred"], counts["room_true"])
-        metrics["room_type_acc"] = counts["room_type_ok"] / max(counts["room_tp"], 1)
+    metrics |= {k: float(v) for k, v in count_metrics(total).items()}
     metrics["select"] = sum(metrics[name] for name in SELECT[stage]) / len(SELECT[stage])
-    return metrics
+    return (metrics, per_sheet) if sheets else metrics
 
 
 def make_optimizer(model, stage, total_steps):
@@ -442,17 +463,17 @@ def wait_mirror():
         thread.join()
 
 
-def latest_checkpoint():
-    """Path of the newest checkpoint of local disk and mirror, copied to local disk, or None."""
+def latest_checkpoint(name="last"):
+    """Path of the newest checkpoint name (local or mirror), copied to local disk, or None."""
     # Newest by (stage order, step); valid = the sidecar's sha256 matches; local wins a tie
     found = []
     for rank, folder in enumerate((MIRROR_DIR, CHECKPOINT_DIR)):
-        sidecar = folder / "last.json"
-        if sidecar.is_file() and (folder / "last.pt").is_file():
+        sidecar = folder / f"{name}.json"
+        if sidecar.is_file() and (folder / f"{name}.pt").is_file():
             meta = orjson.loads(sidecar.read_bytes())
             found.append(((list(STAGES).index(meta["stage"]), meta["step"], rank), folder, meta))
 
-    path = CHECKPOINT_DIR / "last.pt"
+    path = CHECKPOINT_DIR / f"{name}.pt"
     for _, folder, meta in sorted(found, key=lambda f: f[0], reverse=True):
         if folder == CHECKPOINT_DIR:
             if hash_bytes(path) != meta["sha256"]:
@@ -461,9 +482,9 @@ def latest_checkpoint():
         else:  # Mirror newer: copied and checked before it replaces the local checkpoint
             CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(path.name + ".tmp")
-            shutil.copyfile(folder / "last.pt", tmp)
+            shutil.copyfile(folder / f"{name}.pt", tmp)
             if hash_bytes(tmp) != meta["sha256"]:
-                print(f"Mirror checkpoint {folder / 'last.pt'} does not match its sidecar, skipped")
+                print(f"Mirror checkpoint {folder / name}.pt does not match its sidecar, skipped")
                 tmp.unlink()
                 continue
             os.replace(tmp, path)
@@ -494,26 +515,25 @@ def load_checkpoint(path, model, optimizer=None, scheduler=None, scaler=None, em
     return ckpt["state"]
 
 
-def decode_dense(dense, k=None):
-    """Masks [N, 2, h, w] and peaks per view (xy in cells [N, k, 2], score, channel) on the GPU."""
-    dense = dense.float()
-    masks = torch.sigmoid(dense[:, :2])
-    hm = torch.sigmoid(dense[:, 2:4])  # [N, 2, h, w] junction and endpoint heatmaps
+def decode_dense(dense, peak, k=None):
+    """Masks [N, 2, h, w] and peaks per view (xy in target cells [N, k, 2], score, channel)."""
+    masks = torch.sigmoid(dense.float())
+    hm = torch.sigmoid(peak[:, :2].float())  # [N, 2, H, W] heatmaps on the PEAK_STRIDE grid
 
     # Peaks: local maxima of the max-pool window above PEAK_MIN, top k per view (padding score 0)
     keep = (hm == F.max_pool2d(hm, NMS_KERNEL, 1, NMS_KERNEL // 2)) & (hm > PEAK_MIN)
-    scores = torch.where(keep, hm, 0).flatten(1)  # [N, 2 h w]
+    scores = torch.where(keep, hm, 0).flatten(1)  # [N, 2 H W]
     score, index = scores.topk(min(k or MAX_PEAKS, scores.shape[1]), dim=1)  # [N, k]
 
-    # Cell of each peak + its sub-cell offset (channel c: dx at 4 + 2c, dy at 5 + 2c)
+    # Cell of each peak + its sub-cell offset (channel c: dx at 2 + 2c, dy at 3 + 2c)
     h, w = hm.shape[-2:]
     channel, cell = index // (h * w), index % (h * w)
     row, col = cell // w, cell % w
-    n = torch.arange(len(dense), device=dense.device)[:, None, None]  # [N, 1, 1]
-    c = 4 + 2 * channel[..., None] + torch.arange(2, device=dense.device)  # [N, k, 2]
-    offset = torch.sigmoid(dense[n, c, row[..., None], col[..., None]])  # [N, k, 2] dx, dy
+    n = torch.arange(len(peak), device=peak.device)[:, None, None]  # [N, 1, 1]
+    c = 2 + 2 * channel[..., None] + torch.arange(2, device=peak.device)  # [N, k, 2]
+    offset = torch.sigmoid(peak[n, c, row[..., None], col[..., None]].float())  # [N, k, 2]
     xy = torch.stack([col, row], dim=-1) + offset  # Cell (x, y) covers [x, x + 1) x [y, y + 1)
-    return masks, xy, score, channel
+    return masks, xy * (PEAK_STRIDE / TARGET_STRIDE), score, channel
 
 
 def decode(outputs, batch):

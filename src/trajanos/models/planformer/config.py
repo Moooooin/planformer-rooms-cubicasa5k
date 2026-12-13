@@ -1,6 +1,10 @@
-"""Shared PlanFormer settings: paths, views, backbone, queries, classes, stages, loss weights."""
+"""Shared PlanFormer settings, the EXPERIMENTS overrides picked by TRAJANOS_EXPERIMENT, paths."""
+
+import os
+from pathlib import Path
 
 from trajanos.config import DATA_DIR, MODEL_DIR
+from trajanos.core.errors import InvalidInput
 from trajanos.models.shards import (
     DENSE_TARGETS,
     OPENING_TYPES,
@@ -8,15 +12,13 @@ from trajanos.models.shards import (
     SYMBOL_CLASSES,
 )
 
+_imported = frozenset(globals())  # Names above are not settings an experiment may override
+
 # Paths (on Colab DATA_DIR is the local disk; DATA_DIR / "drive" is a symlink to Drive)
-DATASET = "synthetic-v1"
-DATASET_DIR = DATA_DIR / "shards" / "planformer" / DATASET  # Copied by shards.copy_dataset
-FEATURE_DIR = DATA_DIR / "features" / "planformer" / DATASET  # Frozen-backbone cache
-MODEL_PATH = MODEL_DIR / "planformer" / "planformer.pt"  # Weights of the latest run
+DATASET = "synthetic_v1"  # A key of research/datasets/registry.py DATASETS
+MODEL_PATH = MODEL_DIR / "planformer" / "planformer.pt"  # Weights of the latest finished run
 QUALITY_PATH = MODEL_DIR / "planformer" / "quality.npz"  # OOD statistics (quality.py)
-CHECKPOINT_DIR = MODEL_DIR / "planformer" / "checkpoints"  # Local disk
 DRIVE_DIR = DATA_DIR / "drive"  # Symlink to the Drive root on Colab; absent elsewhere
-MIRROR_DIR = DRIVE_DIR / "runs" / "planformer"  # Checkpoint copies, made only if DRIVE_DIR exists
 
 # Backbone: DINOv3 loaded as the official README shows (torch.hub, source="local"); convnext_tiny
 # (torchvision, ImageNet-1k weights) trains before the DINOv3 terms are accepted; "none" = stem only
@@ -24,7 +26,6 @@ BACKBONE = "dinov3_vits16"  # Note: or "dinov3_vitb16", "convnext_tiny", "none";
 # id and licence on the model card (OD-05) before the first run and record both in the run ledger
 DINOV3_REPO = DATA_DIR / "vendor" / "dinov3"  # Clone; its hubconf needs torchmetrics and termcolor
 BACKBONE_DIR = MODEL_DIR / "backbones"  # DINOv3 weights as <name>.pth (torchvision uses its cache)
-BACKBONE_WEIGHTS = BACKBONE_DIR / f"{BACKBONE}.pth"  # Downloaded after licence accept
 BACKBONE_LICENCE = "unknown"  # Until OD-05 is decided; the registry inherits it to PlanFormer
 # Note: convnext_tiny code and weights are BSD-3 (torchvision), trained on ImageNet-1k (OD-05)
 # Per branch: channels of every tapped map and the blocks whose outputs are fused, all at stride
@@ -34,7 +35,6 @@ BACKBONE_TAPS = {
     "dinov3_vits16": (2, 5, 8, 11), "dinov3_vitb16": (2, 5, 8, 11), "convnext_tiny": (2, 4, 6, 8),
     "none": (),
 }
-BACKBONE_LAYERS = BACKBONE_TAPS[BACKBONE]  # Fused blocks of BACKBONE (feature cache layout)
 PATCH = 16
 PIXEL_MEAN = (0.485, 0.456, 0.406)  # Note: normalisation of the web-image weights; check the card
 PIXEL_STD = (0.229, 0.224, 0.225)
@@ -63,6 +63,7 @@ REL_MAX = 1024  # Labelled relation pairs per detail view
 STATIONS_MAX = 256  # Truth stations per detail view (metric loss)
 
 # Photometric augmentation of training views on the GPU (gpu_augment): ranges drawn per view
+AUGMENT = True  # Augment the views of "images" stages ("cached" stages see un-augmented views)
 AUG_CONTRAST = (0.7, 1.3)  # Contrast factor about mid-grey
 AUG_GAMMA = (0.7, 1.4)
 AUG_INK = (0.0, 0.35)  # Grey level that black lines become (line darkness)
@@ -77,11 +78,21 @@ CACHE_SPLITS = ("train", "val")
 CACHE_SHEETS = {"train": 4000, "val": 400}  # 2 views per sheet, ~12.6 MB per view (ViT-S, fp16)
 CACHE_CROPS = 1  # Fixed detail crops per sheet next to the global view
 CACHE_MAX_GB = 120  # Refuse to start above this or above 80 % of the free local disk
+# "cached" stages train on the fixed views of the cached sheets; False (or no backbone): the
+# frozen backbone runs live on those same views (no disk, slower; e.g. ViT-B exceeds the disk)
+FEATURE_CACHE = True
 
 # Fusion and decoder
 FPN_DIMS = (128, 256, 256, 256)  # Strides 4, 8, 16, 32 (stride 4 kept thin: memory at 256 x 256)
 STEM_DIMS = (32, 64, 128)  # High-resolution CNN stem at strides 2, 4, 8
+STEM_LATERALS = True  # Note: False drops the stem inputs of P8, P4 and the peak map (ablation)
 DENSE_DIM = 128  # Hidden channels of the dense head on P4
+# Junction / endpoint heatmaps at stride 2 (P4 upsampled + the stem's stride-2 map): the two face
+# junctions of a 10 cm wall at 1:100 and 150 dpi (5.9 px) stay >= 2 cells apart, so the 3 x 3
+# peak picking keeps both (at stride 4 they share or touch cells and merge)
+PEAK_STRIDE = 2  # View px per heatmap cell
+PEAK_SIGMA = 1.0  # Gaussian of the heatmap targets in heatmap cells (data.peak_targets)
+PEAK_DIM = 32  # Hidden channels of the stride-2 peak branch
 MASK_PRIOR = 0.05  # Initial wall / opening probability (about 5 % wall pixels)
 HEATMAP_PRIOR = 0.01  # Initial junction / endpoint probability (focal-loss prior)
 D_MODEL = 256
@@ -102,7 +113,8 @@ REL_DIM = 64  # Bilinear relation embedding size
 LINE_CLASSES = ("wall_face",) + OPENING_TYPES
 ANNO_CLASSES = ("dimension", "text") + tuple(f"symbol_{c}" for c in SYMBOL_CLASSES)
 POLY_CLASSES = ROOM_TYPES
-DENSE_CHANNELS = DENSE_TARGETS + ("junction_dx", "junction_dy", "endpoint_dx", "endpoint_dy")
+DENSE_CHANNELS = DENSE_TARGETS[:2]  # Mask logits at stride 4: wall, opening
+PEAK_CHANNELS = DENSE_TARGETS[2:] + ("junction_dx", "junction_dy", "endpoint_dx", "endpoint_dy")
 REL_TYPES = ("hosts", "touches", "touches_opening", "labels", "chain", "parallel", "orthogonal")
 REL_GROUPS = {  # Relation -> (source query group, target query group, symmetric)
     "hosts": ("line", "line", False), "touches": ("anno", "line", False),
@@ -117,7 +129,7 @@ ASSOC_RELS = ("touches", "touches_opening", "labels", "chain")  # Association lo
 SCORE_MIN = 0.3
 PEAK_MIN = 0.3
 MAX_PEAKS = 4096  # Per view or stitched sheet
-NMS_KERNEL = 3  # Max-pool window of the peak picking
+NMS_KERNEL = 3  # Max-pool window of the peak picking on the PEAK_STRIDE grid
 CORNER_MIN = 0.5
 EDGE_MIN = 0.3
 MERGE_ANGLE_DEG = 2.0  # Collinear segments of one class closer than these merge across tiles
@@ -138,12 +150,15 @@ CLIP_NORM = 0.1
 AMP = True  # bfloat16 autocast where supported (A100, L4), else float16 + GradScaler (T4)
 COMPILE = False  # Note: torch.compile of backbone and stem once shapes are fixed and runs long
 CHECKPOINT_MINUTES = 15
+TRAIN_FRACTION = 1.0  # Share of training buildings used (whole buildings, nested, fixed salt);
+# below 1 the epochs scale by 1 / TRAIN_FRACTION, so a data-scaling run keeps the step count
 # Settings that shape the model weights: resuming a checkpoint with other values is refused
 SHAPE_SETTINGS = (
     "BACKBONE", "BACKBONE_LAYERS", "EMBED_DIM", "PATCH", "UNFREEZE_BLOCKS", "FPN_DIMS",
-    "STEM_DIMS", "DENSE_DIM", "D_MODEL", "DEC_LAYERS", "DEC_HEADS", "DEC_POINTS", "LEVELS",
-    "FFN_DIM", "POLY_QUERIES", "POLY_VERTICES", "LINE_QUERIES", "ANNO_QUERIES", "REL_DIM",
-    "LINE_CLASSES", "ANNO_CLASSES", "POLY_CLASSES", "DENSE_CHANNELS", "REL_TYPES",
+    "STEM_DIMS", "DENSE_DIM", "PEAK_DIM", "D_MODEL", "DEC_LAYERS", "DEC_HEADS", "DEC_POINTS",
+    "LEVELS", "FFN_DIM", "POLY_QUERIES", "POLY_VERTICES", "LINE_QUERIES", "ANNO_QUERIES",
+    "REL_DIM", "LINE_CLASSES", "ANNO_CLASSES", "POLY_CLASSES", "DENSE_CHANNELS", "PEAK_CHANNELS",
+    "REL_TYPES",
 )
 PRINT_STEPS = 200
 EMA_DECAY = 0.999  # Exponential moving average of the weights after every step; 0 = off
@@ -191,11 +206,6 @@ LAMBDA_METRIC = 0.1
 LAMBDA_ASSOCIATION = 0.5
 LAMBDA_NLL = 0.1
 LAMBDA_KD = 0.0  # Set only by models/distillation/train_kd.py (research mode)
-LOSS_WEIGHTS = {
-    "seg": LAMBDA_SEG, "junction": LAMBDA_JUNCTION, "vector": LAMBDA_VECTOR,
-    "annotation": LAMBDA_ANNOTATION, "topology": LAMBDA_TOPOLOGY, "reproj": LAMBDA_REPROJ,
-    "metric": LAMBDA_METRIC, "association": LAMBDA_ASSOCIATION, "nll": LAMBDA_NLL, "kd": LAMBDA_KD,
-}
 
 # Terms inside the losses
 DICE_WEIGHT = 1.0  # L_seg = BCE + DICE_WEIGHT * Dice
@@ -214,3 +224,93 @@ RASTER_SIGMA = 1.0  # Line half-width of the soft rasteriser, grid cells
 METRIC_SCALE_M = 0.01  # Station errors are divided by this before squaring
 METRIC_PRIOR_SIGMA_M = 0.05  # Prior std of a drawn station position in the metric loss
 LOSS_PROBE_STEPS = 50  # Steps of the loss-scale probe before a stage (logged, plan 4.1)
+
+# Experiments: name -> overrides of the settings above, applied once at import; a run picks its
+# entry by TRAJANOS_EXPERIMENT and its replicate by TRAJANOS_SEED. Settings change only through a
+# commit of this table; each entry changes one thing against "base" with equal steps and data
+# (protocol: README, Experiments). Dict settings merge per key: {"STAGES": {"dense": {...}}}
+EXPERIMENT = os.environ.get("TRAJANOS_EXPERIMENT", "base")
+EXPERIMENTS = {
+    "base": {},  # DINOv3 ViT-S/16 frozen, cached features of fixed views, dense stage
+    "smoke": {"CACHE_SHEETS": {"train": 64, "val": 32}, "STAGES": {"dense": {"epochs": 2}},
+              "WARMUP_STEPS": 20},  # Pipeline check in minutes: cache, train, resume, register
+    # Backbone (live on the same fixed views where a second cache would not fit the disk)
+    "vitb16": {"BACKBONE": "dinov3_vitb16", "FEATURE_CACHE": False},  # A cache: ~220 GB
+    "convnext": {"BACKBONE": "convnext_tiny", "FEATURE_CACHE": False},  # ImageNet-1k (OD-05)
+    "stem_only": {"BACKBONE": "none"},  # No pretrained features: the CNN stem alone
+    "no_stem_laterals": {"STEM_LATERALS": False},  # Thin lines from the stride-16 ViT alone
+    # Losses
+    "dice_0": {"DICE_WEIGHT": 0.0},
+    "dice_2": {"DICE_WEIGHT": 2.0},
+    "focal_a1": {"FOCAL_ALPHA": 1.0},
+    "focal_b2": {"FOCAL_BETA": 2.0},
+    "peak_sigma_15": {"PEAK_SIGMA": 1.5},
+    # Optimisation
+    "ema_off": {"EMA_DECAY": 0.0},
+    "lr_1e-4": {"LR": 1e-4},
+    "lr_4e-4": {"LR": 4e-4},
+    # Views: random views per epoch (frozen backbone live, one crop per sheet like the cache),
+    # then photometric augmentation on top of them
+    "views_random": {"STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1,
+                     "AUGMENT": False},
+    "aug": {"STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1},
+    "aug_strong": {"STAGES": {"dense": {"data": "images"}}, "DETAIL_CROPS": 1,
+                   "AUG_CONTRAST": (0.5, 1.5), "AUG_INK": (0.0, 0.5), "AUG_BLUR": (0.0, 2.0),
+                   "AUG_NOISE": (0.0, 0.06), "AUG_JPEG_P": 0.6},
+    "view_768": {"IMAGE_SIZE": 768, "FEATURE_CACHE": False},  # Less context per view, same dpi
+    # Data scaling: shares of the training buildings (100 % = base)
+    "data_10": {"TRAIN_FRACTION": 0.1},
+    "data_30": {"TRAIN_FRACTION": 0.3},
+}
+RUN_SEEDS = (42, 43, 44)  # Replicates of a finalist (init and data order; splits never change)
+RUN_SEED = int(os.environ.get("TRAJANOS_SEED", RUN_SEEDS[0]))
+
+
+def merged(base, new, where):
+    """Override new over base: dicts merge per key (an unknown key raises), others replace."""
+    if not isinstance(base, dict) or not isinstance(new, dict):
+        return new
+    unknown = sorted(set(new) - set(base))
+    if unknown:
+        raise InvalidInput(f"{where} has no keys {unknown}; known: {sorted(base)}")
+    return base | {k: merged(base[k], v, f"{where}[{k!r}]") for k, v in new.items()}
+
+
+def experiment_overrides(settings, experiments, name):
+    """Checked overrides {SETTING: value} of one experiment against the given settings."""
+    if name not in experiments:
+        raise InvalidInput(f"unknown experiment {name!r} (TRAJANOS_EXPERIMENT); known: "
+                           f"{sorted(experiments)}")
+    unknown = sorted(set(experiments[name]) - set(settings))
+    if unknown:
+        raise InvalidInput(f"experiment {name}: {unknown} are no primary settings of "
+                           f"planformer/config.py (derived ones follow their primary setting)")
+    return {k: merged(settings[k], v, f"experiment {name}: {k}")
+            for k, v in experiments[name].items()}
+
+
+if RUN_SEED not in RUN_SEEDS:
+    raise InvalidInput(f"TRAJANOS_SEED {RUN_SEED} is not one of RUN_SEEDS {RUN_SEEDS}")
+globals().update(experiment_overrides(
+    {k: v for k, v in globals().items()
+     if k.isupper() and k not in _imported and not k.startswith(("EXPERIMENT", "RUN_SEED"))},
+    EXPERIMENTS, EXPERIMENT,
+))
+
+# Derived settings (after the overrides, so they follow an overridden primary setting)
+RUN_NAME = f"{EXPERIMENT}-s{RUN_SEED}"
+DATASET_DIR = DATA_DIR / "datasets" / DATASET  # Local copy (shards.copy_dataset), registry path
+# Frozen-backbone cache, shared by the experiments with the same backbone, views and sheets
+FEATURE_DIR = DATA_DIR / "features" / "planformer" / DATASET / (
+    f"{BACKBONE}-{IMAGE_SIZE}px-{CACHE_SHEETS['train']}+{CACHE_SHEETS['val']}x{1 + CACHE_CROPS}")
+CHECKPOINT_DIR = MODEL_DIR / "planformer" / RUN_NAME / "checkpoints"  # Local disk, per run
+MIRROR_DIR = DRIVE_DIR / "runs" / "planformer" / RUN_NAME  # Copies, made only if DRIVE_DIR exists
+# Run folder: settings.json, metrics.jsonl (one line per evaluated epoch), result.json, test.json
+RUN_DIR = Path(os.environ.get("TRAJANOS_RUN_DIR", MODEL_DIR / "planformer" / RUN_NAME))
+BACKBONE_WEIGHTS = BACKBONE_DIR / f"{BACKBONE}.pth"  # Downloaded after licence accept
+BACKBONE_LAYERS = BACKBONE_TAPS[BACKBONE]  # Fused blocks of BACKBONE (feature cache layout)
+LOSS_WEIGHTS = {
+    "seg": LAMBDA_SEG, "junction": LAMBDA_JUNCTION, "vector": LAMBDA_VECTOR,
+    "annotation": LAMBDA_ANNOTATION, "topology": LAMBDA_TOPOLOGY, "reproj": LAMBDA_REPROJ,
+    "metric": LAMBDA_METRIC, "association": LAMBDA_ASSOCIATION, "nll": LAMBDA_NLL, "kd": LAMBDA_KD,
+}
