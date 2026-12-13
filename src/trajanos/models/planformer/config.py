@@ -15,7 +15,8 @@ FEATURE_DIR = DATA_DIR / "features" / "planformer" / DATASET  # Frozen-backbone 
 MODEL_PATH = MODEL_DIR / "planformer" / "planformer.pt"  # Weights of the latest run
 QUALITY_PATH = MODEL_DIR / "planformer" / "quality.npz"  # OOD statistics (quality.py)
 CHECKPOINT_DIR = MODEL_DIR / "planformer" / "checkpoints"  # Local disk
-MIRROR_DIR = DATA_DIR / "drive" / "runs" / "planformer"  # Checkpoint copies; skipped if missing
+DRIVE_DIR = DATA_DIR / "drive"  # Symlink to the Drive root on Colab; absent elsewhere
+MIRROR_DIR = DRIVE_DIR / "runs" / "planformer"  # Checkpoint copies, made only if DRIVE_DIR exists
 
 # Backbone: DINOv3 loaded as the official README shows (torch.hub, source="local"); convnext_tiny
 # (torchvision, ImageNet-1k weights) trains before the DINOv3 terms are accepted; "none" = stem only
@@ -55,6 +56,21 @@ TILE_BATCH = 8
 BLANK_STD = 2.0  # Tiles with a grey-value std below this are skipped (paper margins)
 VISIBLE_MIN = 0.5  # An object cut by a crop border counts if this share of it is visible,
 MIN_SEG_PX = 8  # else it is an "ignore" target; segments shorter than this inside are dropped
+INK_CELL = 32  # Cell of the ink map (sheet px) from which detail-crop centres are drawn
+DIM_TICK_MM = 2.0  # Height of the target box of a dimension line on paper (its tick size)
+PEAKS_MAX = 512  # Junction + endpoint targets per detail view (more: first kept, reported)
+REL_MAX = 1024  # Labelled relation pairs per detail view
+STATIONS_MAX = 256  # Truth stations per detail view (metric loss)
+
+# Photometric augmentation of training views on the GPU (gpu_augment): ranges drawn per view
+AUG_CONTRAST = (0.7, 1.3)  # Contrast factor about mid-grey
+AUG_GAMMA = (0.7, 1.4)
+AUG_INK = (0.0, 0.35)  # Grey level that black lines become (line darkness)
+AUG_PAPER = (0.8, 1.0)  # Grey level that white paper becomes (paper tone)
+AUG_BLUR = (0.0, 1.2)  # Gaussian blur sigma, view px
+AUG_NOISE = (0.0, 0.03)  # Std of additive Gaussian noise
+AUG_JPEG_P = 0.3  # Share of views with JPEG-like quantisation of 8 x 8 DCT blocks
+AUG_JPEG_STEP = (0.004, 0.03)  # DC quantisation step; frequency (u, v) gets step * (1 + u + v)
 
 # Feature cache (frozen-backbone stage)
 CACHE_SPLITS = ("train", "val")
@@ -122,7 +138,16 @@ CLIP_NORM = 0.1
 AMP = True  # bfloat16 autocast where supported (A100, L4), else float16 + GradScaler (T4)
 COMPILE = False  # Note: torch.compile of backbone and stem once shapes are fixed and runs long
 CHECKPOINT_MINUTES = 15
+# Settings that shape the model weights: resuming a checkpoint with other values is refused
+SHAPE_SETTINGS = (
+    "BACKBONE", "BACKBONE_LAYERS", "EMBED_DIM", "PATCH", "UNFREEZE_BLOCKS", "FPN_DIMS",
+    "STEM_DIMS", "DENSE_DIM", "D_MODEL", "DEC_LAYERS", "DEC_HEADS", "DEC_POINTS", "LEVELS",
+    "FFN_DIM", "POLY_QUERIES", "POLY_VERTICES", "LINE_QUERIES", "ANNO_QUERIES", "REL_DIM",
+    "LINE_CLASSES", "ANNO_CLASSES", "POLY_CLASSES", "DENSE_CHANNELS", "REL_TYPES",
+)
 PRINT_STEPS = 200
+EMA_DECAY = 0.999  # Exponential moving average of the weights after every step; 0 = off
+MAX_NONFINITE = 20  # Consecutive steps with a non-finite loss that abort the run
 EOS_WEIGHT = 0.1  # Class weight of "none" in the query classification losses
 
 # Stage -> trainable parts, data ("cached" features or "images"), epochs, LR scale, losses
@@ -143,6 +168,17 @@ STAGES = {
                        "reproj", "nll", "metric")},
 }
 STAGE_ORDER = ("dense", "vector", "annotation", "joint")  # M3 appends "aux"
+
+# Evaluation (engine.evaluate): one prediction rule for training, evaluation and inference
+MASK_THRESHOLD = 0.5  # Wall / opening pixel if sigmoid > this (prediction and truth / 255)
+PEAK_TOL = 2.0  # Junction / endpoint match radius in target cells (2 cells = 8 view px)
+ROOM_GRID = 256  # Raster of the room-IoU metric over the global view
+ROOM_IOU = 0.5  # A predicted room matches a true room at this mask IoU
+SELECT = {  # Stage -> metrics whose mean selects the best checkpoint of the stage
+    "dense": ("wall_iou", "junction_f1"), "vector": ("room_f1", "line_f1"),
+    "annotation": ("dimension_f1",), "joint": ("room_f1", "line_f1", "dimension_f1"),
+    "aux": ("room_f1", "line_f1", "dimension_f1"),
+}
 
 # Loss weights of plan 4.1: L = sum_t LAMBDA_t * L_t
 LAMBDA_SEG = 1.0

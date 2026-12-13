@@ -1,117 +1,497 @@
 """Training epoch, evaluation, shared decode and atomic checkpoints for train, infer and tests."""
 
+import math
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import orjson
 import torch
 import torch.nn.functional as F
+from scipy.optimize import linear_sum_assignment
+from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 
-from trajanos.models.planformer.config import MAX_PEAKS, NMS_KERNEL, PEAK_MIN
+from trajanos.core.errors import InvalidInput, NumericalFailure
+from trajanos.core.hashing import hash_bytes
+from trajanos.core.telemetry import utc_now
+from trajanos.models.config import DEVICE, SEED
+from trajanos.models.planformer import config
+from trajanos.models.planformer.backbone import set_trainable
+from trajanos.models.planformer.config import (
+    AMP,
+    BACKBONE_LR_SCALE,
+    CHECKPOINT_DIR,
+    CHECKPOINT_MINUTES,
+    CLIP_NORM,
+    CORNER_MIN,
+    DEC_LAYERS,
+    DRIVE_DIR,
+    EMA_DECAY,
+    LAYER_DECAY,
+    LR,
+    MASK_THRESHOLD,
+    MAX_NONFINITE,
+    MAX_PEAKS,
+    MIRROR_DIR,
+    NMS_KERNEL,
+    PEAK_MIN,
+    PEAK_TOL,
+    PRINT_STEPS,
+    ROOM_GRID,
+    ROOM_IOU,
+    SCORE_MIN,
+    SELECT,
+    SHAPE_SETTINGS,
+    STAGES,
+    WARMUP_STEPS,
+    WEIGHT_DECAY,
+)
+from trajanos.models.planformer.data import gpu_augment
+from trajanos.models.planformer.losses import total_loss
+from trajanos.models.planformer.matching import match_all
 
-_MIRROR = {"thread": None}  # The running Drive copy (threading.Thread), at most one at a time
+# Training state of a stage (plain values, saved in every checkpoint): stage, epoch (finished
+# epochs), step (optimiser steps = scheduler steps), item (rows of data.stage_items done),
+# epoch_items (rows per epoch), best (best selection metric or None), skipped (non-finite steps),
+# bad_run (consecutive non-finite steps), manifest (dataset hash), cache (feature-cache meta hash
+# or None); objects such as state["teacher"] (distillation) are never saved
+STATE_KEYS = ("stage", "epoch", "step", "item", "epoch_items", "best", "skipped", "bad_run",
+              "manifest", "cache")
+# Query groups the matching pairs for each loss term, and the output field of each group
+MATCH_GROUPS = {"vector": ("poly", "line"), "annotation": ("anno",), "topology": ("line",),
+                "association": ("line", "anno"), "nll": ("poly", "line"), "metric": ("line",)}
+GROUP_OUTPUT = {"poly": "poly_xy", "line": "line_seg", "anno": "anno_box"}
+NO_DECAY = ("embed", "query", "token")  # Parameter names without weight decay (besides 1-D)
+
+_MIRROR = {"thread": None, "pending": {}, "lock": threading.Lock()}  # Drive copy: one thread,
+# pending {file name: (open file of that version, sidecar)}, newest version per name
+
+
+def new_state(stage, epoch_items, manifest=None, cache=None):
+    """Training state at the start of a stage (STATE_KEYS)."""
+    return {"stage": stage, "epoch": 0, "step": 0, "item": 0, "epoch_items": epoch_items,
+            "best": None, "skipped": 0, "bad_run": 0, "manifest": manifest, "cache": cache}
 
 
 def amp_settings():
     """(enabled, dtype, scaler) of the autocast: bf16 if supported, fp16 + GradScaler on a T4."""
-    # TODO PF-15 (M1): Training epoch and evaluation with mixed precision
-    # How: cuda and torch.cuda.is_bf16_supported(): (AMP, torch.bfloat16, GradScaler(enabled=False))
-    # How: other cuda (T4): (AMP, torch.float16, torch.amp.GradScaler("cuda"))
-    # How: cpu and mps: (False, torch.float32, disabled scaler): tests stay exact and deterministic
-    # How: autocast covers the vision model only; losses, matching and the solver run in float32 /
-    # How: float64 (plan 4: bf16 for vision, never for proofs)
-    # Test: TU-PF-36
-    raise NotImplementedError
+    # Autocast covers the vision model only; losses, matching and the solver run in float32 /
+    # float64 (plan 4: bf16 for vision, never for proofs); CPU and MPS stay exact float32
+    if DEVICE.type == "cuda" and torch.cuda.is_bf16_supported(including_emulation=False):
+        return AMP, torch.bfloat16, torch.amp.GradScaler("cuda", enabled=False)
+    if DEVICE.type == "cuda":
+        return AMP, torch.float16, torch.amp.GradScaler("cuda", enabled=AMP)
+    return False, torch.float32, torch.amp.GradScaler("cpu", enabled=False)
 
 
 def to_device(batch):
     """Batch with every tensor on DEVICE (non_blocking) and the views as float [N, 1, S, S]."""
-    # How: batch._replace(**{f: t.to(DEVICE, non_blocking=True)}) for tensor fields
-    # How: image -> .float().div_(255).contiguous(memory_format=torch.channels_last) on the device
-    # Fast: uint8 transfer (4x fewer bytes than float), overlaps the previous step (pinned memory)
-    # Test: TU-PF-36
-    raise NotImplementedError
+    # float64 fields stay on the CPU under MPS (no float64 there; the metric solve runs on the CPU)
+    moved = {
+        field: value.to(DEVICE, non_blocking=True)
+        for field, value in batch._asdict().items()
+        if isinstance(value, torch.Tensor)
+        and not (value.dtype == torch.float64 and DEVICE.type == "mps")
+    }
+    batch = batch._replace(**moved)
+    image = batch.image.float().div_(255).contiguous(memory_format=torch.channels_last)
+    return batch._replace(image=image)  # uint8 crossed the bus: 4x fewer bytes than float
 
 
-def train_epoch(model, loader, optimizer, scheduler, scaler, stage, state):
+def stage_groups(stage, outputs):
+    """Query groups to match in a stage: those its loss terms need, among the heads that ran."""
+    needed = {group for term in STAGES[stage]["losses"] for group in MATCH_GROUPS.get(term, ())}
+    return tuple(group for group, field in GROUP_OUTPUT.items()
+                 if group in needed and getattr(outputs, field) is not None)
+
+
+def forward_losses(model, batch, x, stage, teacher=None):
+    """(outputs, loss, parts) of one device batch: autocast forward, matching, total_loss."""
+    enabled, dtype, _ = amp_settings()
+    with torch.autocast(DEVICE.type, dtype=dtype, enabled=enabled):
+        out = model(x, batch.view, batch.box, batch.rot, batch.sheet, batch.scale, batch.features)
+    groups = stage_groups(stage, out)
+    matches = match_all(out, batch, groups, range(DEC_LAYERS)) if groups else None
+    loss, parts = total_loss(out, batch, matches, stage, teacher=teacher)
+    return out, loss, parts
+
+
+def item_seed(epoch_item):
+    """Seed of the augmentation of a batch from its first (epoch, sheet) item (exact resume)."""
+    return int(np.random.SeedSequence([SEED, *epoch_item[0].tolist()]).generate_state(1)[0])
+
+
+def train_epoch(model, loader, optimizer, scheduler, scaler, stage, state, ema=None):
     """Train over loader items until the epoch boundary; returns the mean of every loss part."""
-    # How: trainable = backbone.set_trainable(model, STAGES[stage]["train"]); amp = amp_settings()
-    # How: per batch: b = to_device(batch); x = data.gpu_augment(b.image, gen) if data != "cached"
-    # How: (cached views were augmented before caching: photometric augmentation off there)
-    # How: with torch.autocast(DEVICE.type, dtype, enabled): out = model(x, b.view, b.box, b.rot,
-    # How: b.sheet, b.scale, b.features)
-    # How: matches = matching.match_all(out, b, groups of the stage, range(DEC_LAYERS))
-    # How: loss, parts = losses.total_loss(out, b, matches, stage, teacher=state.get("teacher"))
-    # How: scaler.scale(loss).backward(); scaler.unscale_(optimizer)
-    # How: norm = clip_grad_norm_(trainable, CLIP_NORM); non-finite norm -> step skipped and
-    # How: counted (one sync per step, the Hungarian syncs anyway); else scaler.step(optimizer)
-    # How: scaler.update(); scheduler.step(); optimizer.zero_grad(set_to_none=True)
-    # How: state["step"] += 1; parts summed as device tensors, .item() every PRINT_STEPS only
-    # How: every CHECKPOINT_MINUTES (time.monotonic): save_checkpoint(CHECKPOINT_DIR / "last.pt",
-    # How: model, optimizer, scheduler, scaler, state) so a closed Colab session loses little
-    # Fast: no host sync except the matching; pinned prefetching loader; cached features skip
-    # Fast: the ViT; GPU utilisation target > 90 % (performance.md)
-    # Test: TU-PF-36
-    raise NotImplementedError
+    # loader: an iterator over the stage's batches, kept across epochs (persistent workers); the
+    # epoch ends after state["epoch_items"] rows; checkpoint every CHECKPOINT_MINUTES and at the end
+    trainable = set_trainable(model, STAGES[stage]["train"])
+    augment = STAGES[stage]["data"] != "cached"  # Cached features came from un-augmented views
+    generator = torch.Generator(DEVICE)
+    sums, steps, skipped, saved = {}, 0, 0, time.monotonic()
+    for batch in loader:
+        b = to_device(batch)
+        x = b.image
+        if augment:
+            generator.manual_seed(item_seed(batch.epoch_item))
+            x = gpu_augment(x, generator)
+        _, loss, parts = forward_losses(model, b, x, stage, state.get("teacher"))
+
+        # Backpropagation: loss scaling only for float16, clipping on the unscaled gradients
+        scaler.scale(loss).backward()
+        scaler.unscale_(optimizer)
+        norm = torch.nn.utils.clip_grad_norm_(trainable, CLIP_NORM)
+        loss_ok, norm_ok = torch.stack([loss.isfinite(), norm.isfinite().to(loss.device)]).tolist()
+        finite = loss_ok and (norm_ok or scaler.is_enabled())  # The scaler skips fp16 overflow
+        if finite:
+            scaler.step(optimizer)
+        scaler.update()
+        scheduler.step()
+        optimizer.zero_grad(set_to_none=True)
+
+        # Non-finite steps are skipped and counted, never trained on; too many in a row abort
+        if finite:
+            state["bad_run"] = 0
+            if ema is not None:
+                ema.update_parameters(model)
+            sums |= {k: sums.get(k, 0) + v for k, v in parts.items()}
+            steps += 1
+        else:
+            state["skipped"] += 1
+            state["bad_run"] += 1
+            skipped += 1
+            if state["bad_run"] >= MAX_NONFINITE:
+                raise NumericalFailure(f"{MAX_NONFINITE} consecutive non-finite steps in stage "
+                                       f"{stage} at step {state['step']}; last checkpoint kept")
+
+        state["step"] += 1
+        state["item"] += len(batch.keys)
+        end = state["item"] % state["epoch_items"] == 0
+        state["epoch"] += end
+        if state["step"] % PRINT_STEPS == 0:  # One host sync per PRINT_STEPS steps
+            means = {k: v.item() / max(steps, 1) for k, v in sums.items()}
+            print(f"  Step {state['step']}  " + "  ".join(f"{k} {v:.4f}" for k, v in means.items())
+                  + f"  skipped {skipped}")
+        if end or time.monotonic() - saved >= CHECKPOINT_MINUTES * 60:
+            save_checkpoint(CHECKPOINT_DIR / "last.pt", model, optimizer, scheduler, scaler, state,
+                            ema)
+            saved = time.monotonic()
+        if end:
+            break
+
+    means = dict(zip(sums, (torch.stack(list(sums.values())) / max(steps, 1)).tolist(),
+                     strict=True)) if sums else {}
+    return means | {"skipped": skipped}
 
 
+def dense_counts(dense, batch):
+    """Integer counts of the dense metrics of one batch: mask IoU parts, peak matches per type."""
+    masks, xy, score, channel = decode_dense(dense)
+    pred = masks > MASK_THRESHOLD  # Shared rule: sigmoid > MASK_THRESHOLD
+    true = batch.dense[:, :2] >= MASK_THRESHOLD * 255  # Covered share of the cell
+    counts = {"inter": (pred & true).sum(dim=(0, 2, 3)), "union": (pred | true).sum(dim=(0, 2, 3))}
+
+    # Peaks: maximum matching within PEAK_TOL cells per view and type (Hungarian on the host)
+    found = torch.cat([xy, score[..., None], channel[..., None].to(xy.dtype)], dim=2).cpu().numpy()
+    peaks = batch.peaks.cpu().numpy()
+    tp, n_pred, n_true = np.zeros(2, np.int64), np.zeros(2, np.int64), np.zeros(2, np.int64)
+    for p_view, t_view in zip(found, peaks, strict=True):
+        for c in (0, 1):
+            p = p_view[(p_view[:, 2] > 0) & (p_view[:, 3] == c), :2]
+            t = t_view[t_view[:, 2] == c, :2]
+            cost = np.linalg.norm(p[:, None] - t[None], axis=2)  # [Np, Nt] cells
+            tp[c] += len(matched_pairs(cost, PEAK_TOL)[0])
+            n_pred[c] += len(p)
+            n_true[c] += len(t)
+    return counts | {"peak_tp": tp, "peak_pred": n_pred, "peak_true": n_true}
+
+
+def matched_pairs(cost, limit):
+    """(rows, cols) of a maximum matching among pairs with cost <= limit (Hungarian)."""
+    if cost.size == 0:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64)
+    rows, cols = linear_sum_assignment(np.where(cost <= limit, cost, 1e9))  # Most pairs first
+    ok = cost[rows, cols] <= limit
+    return rows[ok], cols[ok]
+
+
+def room_rings(poly_logit, poly_corner):
+    """Shared room rule on the last decoder layer: kept [G, Q], vertices [G, Q, V], type, score."""
+    prob = poly_logit[-1].float().softmax(dim=-1)[..., :-1]  # "none" is the last logit
+    score, room_type = prob.max(dim=-1)
+    vertex = torch.sigmoid(poly_corner[-1].float()) > CORNER_MIN
+    keep = (score > SCORE_MIN) & (vertex.sum(dim=-1) >= 3)
+    return keep, vertex, room_type, score
+
+
+def polygon_masks(xy, valid, size):
+    """Masks [B, size * size] of polygons xy [B, V, 2] in [0, 1] over their valid vertices."""
+    # Valid vertices first (ring order kept); edge j runs to the next valid vertex, cyclic
+    order = torch.argsort((~valid).int(), dim=1, stable=True)
+    a = xy.float().gather(1, order[..., None].expand(-1, -1, 2))
+    k = valid.sum(dim=1, keepdim=True).clamp(min=1)  # [B, 1]
+    j = torch.arange(xy.shape[1], device=xy.device)
+    b = a.gather(1, ((j + 1) % k)[..., None].expand(-1, -1, 2))
+    edge = j < k  # [B, V]
+
+    # Crossing number at the cell centres, one edge slot at a time ([B, size^2] memory)
+    c = (torch.arange(size, device=xy.device, dtype=torch.float32) + 0.5) / size
+    py, px = (g.reshape(1, -1) for g in torch.meshgrid(c, c, indexing="ij"))  # [1, M]
+    inside = torch.zeros(len(xy), size * size, dtype=torch.bool, device=xy.device)
+    for v in range(xy.shape[1]):
+        ax, ay, bx, by = a[:, v, 0:1], a[:, v, 1:2], b[:, v, 0:1], b[:, v, 1:2]
+        crosses = (ay > py) != (by > py)
+        inside ^= crosses & (px < (bx - ax) * (py - ay) / (by - ay) + ax) & edge[:, v : v + 1]
+    return inside
+
+
+def room_counts(outputs, batch):
+    """Integer counts of the room metrics of one batch: matches at ROOM_IOU, correct types."""
+    keep, vertex, room_type, _ = room_rings(outputs.poly_logit, outputs.poly_corner)
+    g, q, v, _ = outputs.poly_xy[-1].shape
+    pred = polygon_masks(outputs.poly_xy[-1].flatten(0, 1), vertex.flatten(0, 1), ROOM_GRID)
+    true_xy = batch.room_xy.flatten(0, 1)  # Collinear padding lies on the edges: all V used
+    true = polygon_masks(true_xy, torch.ones(true_xy.shape[:2], dtype=torch.bool,
+                                             device=true_xy.device), ROOM_GRID)
+    pred, true = pred.view(g, q, -1).float(), true.view(g, -1, ROOM_GRID**2).float()
+    inter = pred @ true.transpose(1, 2)  # [G, Q, R] cells
+    union = pred.sum(dim=2)[..., None] + true.sum(dim=2)[:, None] - inter
+    iou = (inter / union.clamp(min=1)).cpu().numpy()
+
+    keep, room_type = keep.cpu().numpy(), room_type.cpu().numpy()
+    true_type = batch.room_type.cpu().numpy()
+    tp = n_pred = n_true = type_ok = 0
+    for view in range(g):
+        rows, cols = np.flatnonzero(keep[view]), np.flatnonzero(true_type[view] >= 0)
+        r, c = matched_pairs(1 - iou[view][np.ix_(rows, cols)], 1 - ROOM_IOU)
+        tp, n_pred, n_true = tp + len(r), n_pred + len(rows), n_true + len(cols)
+        type_ok += int((room_type[view][rows[r]] == true_type[view][cols[c]]).sum())
+    return {"room_tp": tp, "room_pred": n_pred, "room_true": n_true, "room_type_ok": type_ok}
+
+
+def f1_metrics(name, tp, n_pred, n_true):
+    """Precision, recall and F1 of matched counts, keyed by name."""
+    return {f"{name}_precision": tp / max(n_pred, 1), f"{name}_recall": tp / max(n_true, 1),
+            f"{name}_f1": 2 * tp / max(n_pred + n_true, 1)}
+
+
+@torch.inference_mode()
 def evaluate(model, loader, stage):
     """Validation metrics of a stage: losses plus the task metrics of its heads."""
-    # How: model.eval(); torch.inference_mode(); same forward and losses as train_epoch
-    # How: decoded = decode(out, b) for the metrics: wall / opening IoU at 0.5; junction and
-    # How: endpoint precision, recall, F1 within 2 cells (Hungarian on torch.cdist distances)
-    # How: room F1 at IoU 0.5 (polygon masks on a 256 grid by a vectorised crossing-number test),
-    # How: room-type accuracy of matched rooms; line sAP-style F1 (endpoint distance <= 5 px);
-    # How: dimension, text and symbol F1 (box centre <= 5 px and class); relation F1 per type
-    # How: counts accumulate on the device, moved to the host once at the end
-    # Fast: fixed eval views (data mode "eval"), one transfer per evaluation
-    # Test: TU-PF-37
-    raise NotImplementedError
+    # Losses: mean over batches; metrics: integer counts over the whole split, then the ratios;
+    # "select" = mean of SELECT[stage] (dense: wall IoU and junction F1)
+    model.eval()
+    sums, counts, batches = {}, {}, 0
+    for batch in loader:
+        b = to_device(batch)
+        out, _, parts = forward_losses(model, b, b.image, stage)
+        sums |= {k: sums.get(k, 0) + v for k, v in parts.items()}
+        batches += 1
+        new = {}
+        if out.dense is not None:
+            new |= dense_counts(out.dense, b)
+        if out.poly_xy is not None:
+            new |= room_counts(out, b)
+        counts |= {k: counts.get(k, 0) + v for k, v in new.items()}
+
+    # One transfer of the device sums and counts
+    metrics = dict(zip(sums, (torch.stack(list(sums.values())) / max(batches, 1)).tolist(),
+                       strict=True)) if sums else {}
+    counts = {k: v.tolist() if isinstance(v, torch.Tensor) else v for k, v in counts.items()}
+    if "inter" in counts:
+        for c, name in enumerate(("wall", "opening")):
+            metrics[f"{name}_iou"] = counts["inter"][c] / max(counts["union"][c], 1)
+        for c, name in enumerate(("junction", "endpoint")):
+            metrics |= f1_metrics(name, *(int(counts[k][c]) for k in
+                                          ("peak_tp", "peak_pred", "peak_true")))
+    if "room_tp" in counts:
+        metrics |= f1_metrics("room", counts["room_tp"], counts["room_pred"], counts["room_true"])
+        metrics["room_type_acc"] = counts["room_type_ok"] / max(counts["room_tp"], 1)
+    metrics["select"] = sum(metrics[name] for name in SELECT[stage]) / len(SELECT[stage])
+    return metrics
 
 
 def make_optimizer(model, stage, total_steps):
     """AdamW over trainable parameters with layer-wise decay, and its warm-up cosine schedule."""
-    # How: groups: no weight decay for norms, biases, embeddings and query parameters
-    # How: backbone block b: lr = LR * BACKBONE_LR_SCALE * LAYER_DECAY^(11 - b); others LR
-    # How: everything times STAGES[stage]["lr"]; torch.optim.AdamW(groups, betas=(0.9, 0.999),
-    # How: weight_decay=WEIGHT_DECAY, fused=DEVICE.type == "cuda")
-    # How: LambdaLR: linear warm-up over WARMUP_STEPS, then cosine to 0 at total_steps
-    # Fast: fused AdamW kernel on CUDA
-    # Test: TU-PF-23
-    raise NotImplementedError
+    set_trainable(model, STAGES[stage]["train"])
+    blocks = len(model.backbone.vit.blocks) if model.backbone is not None else 0
+
+    # Groups by (lr, decay): backbone block b at LR * BACKBONE_LR_SCALE * LAYER_DECAY^(top - b)
+    # (its final norm counts as the top block); no weight decay for norms, biases, embeddings,
+    # tokens and queries
+    groups = {}
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        lr = LR * STAGES[stage]["lr"]
+        if name.startswith("backbone."):
+            parts = name.split(".")
+            b = int(parts[parts.index("blocks") + 1]) if "blocks" in parts else blocks - 1
+            lr *= BACKBONE_LR_SCALE * LAYER_DECAY ** (blocks - 1 - b)
+        decay = p.ndim > 1 and not any(word in name for word in NO_DECAY)
+        groups.setdefault((lr, decay), []).append(p)
+    param_groups = [{"params": params, "lr": lr, "weight_decay": WEIGHT_DECAY if decay else 0.0}
+                    for (lr, decay), params in groups.items()]
+    optimizer = torch.optim.AdamW(param_groups, betas=(0.9, 0.999), weight_decay=WEIGHT_DECAY,
+                                  fused=DEVICE.type == "cuda")
+
+    # Linear warm-up over WARMUP_STEPS, then cosine to 0 at total_steps
+    warmup = min(WARMUP_STEPS, total_steps)
+
+    def schedule(step):
+        """LR factor of a step."""
+        if step < warmup:
+            return (step + 1) / warmup
+        progress = min(1, (step - warmup) / max(1, total_steps - warmup))
+        return 0.5 * (1 + math.cos(math.pi * progress))
+
+    return optimizer, torch.optim.lr_scheduler.LambdaLR(optimizer, schedule)
 
 
-def save_checkpoint(path, model, optimizer, scheduler, scaler, state):
+def make_ema(model):
+    """Exponential moving average of the weights (EMA_DECAY, buffers included), None if off."""
+    if EMA_DECAY == 0:
+        return None
+    return AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(EMA_DECAY), use_buffers=True)
+
+
+def config_snapshot():
+    """Plain-type copy of the UPPER_CASE settings of planformer/config.py (paths as text)."""
+    settings = {k: v for k, v in vars(config).items() if k.isupper()}
+    return orjson.loads(orjson.dumps(settings, default=str))
+
+
+def write_json(path, record):
+    """Write a JSON record atomically (temp file + os.replace)."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(orjson.dumps(record, option=orjson.OPT_SORT_KEYS))
+    os.replace(tmp, path)
+
+
+def save_checkpoint(path, model, optimizer, scheduler, scaler, state, ema=None):
     """Write the full training state atomically to local disk, then mirror it in the background."""
-    # TODO PF-16 (M1): Atomic checkpoints, Drive mirror and automatic resume
-    # How: ckpt = {"model": model.state_dict(), "optimizer", "scheduler", "scaler" state dicts,
-    # How: "state": stage, epoch, step, item position, best metric, skipped steps, "rng":
-    # How: torch.get_rng_state() (+ cuda), "config": plain-type snapshot of config.py,
-    # How: "manifest": dataset hash, "cache": feature-cache meta hash}
-    # How: torch.save(ckpt, tmp) next to path, os.replace(tmp, path); sidecar path.with_suffix(
-    # How: ".json") {"stage", "step", "sha256", "saved_at"} written the same way
-    # How: then mirror: if MIRROR_DIR exists and no copy runs, threading.Thread copies both files
-    # How: to MIRROR_DIR (tmp name + os.replace); a still-running copy skips this mirror
-    # How: per-item RNG (data.load_batch) makes data order and views part of the step count,
-    # How: so no numpy RNG state is stored (everything loads with weights_only=True)
-    # Fast: local write is seconds; the Drive upload never blocks training
-    # Test: TU-PF-38, TU-PF-39
-    raise NotImplementedError
+    # Per-item seeds (data.load_batch, item_seed) make data order, views and augmentation part
+    # of the item count, so no numpy RNG state is stored (everything loads with weights_only)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    snapshot = config_snapshot()
+    rng = {"torch": torch.get_rng_state()}
+    if torch.cuda.is_available():
+        rng["cuda"] = torch.cuda.get_rng_state_all()
+    ckpt = {
+        "model": model.state_dict(),
+        "ema": ema.state_dict() if ema is not None else None,
+        "optimizer": optimizer.state_dict(),
+        "scheduler": scheduler.state_dict(),
+        "scaler": scaler.state_dict(),
+        "state": {k: state[k] for k in STATE_KEYS},
+        "rng": rng,
+        "config": snapshot,
+    }
+    tmp = path.with_name(path.name + ".tmp")
+    torch.save(ckpt, tmp)
+    os.replace(tmp, path)
+    sidecar = {"stage": state["stage"], "epoch": state["epoch"], "step": state["step"],
+               "sha256": hash_bytes(path), "saved_at": utc_now(),
+               "shape": {k: snapshot[k] for k in SHAPE_SETTINGS}}
+    write_json(path.with_suffix(".json"), sidecar)
+    mirror(path, sidecar)
+
+
+def mirror(path, sidecar):
+    """Queue a copy of a checkpoint to MIRROR_DIR on Drive; one thread copies, never blocking."""
+    if not DRIVE_DIR.exists():
+        return
+    with _MIRROR["lock"]:
+        old = _MIRROR["pending"].pop(path.name, None)
+        if old is not None:
+            old[0].close()
+        _MIRROR["pending"][path.name] = (open(path, "rb"), sidecar)  # Holds this version's file
+        thread = _MIRROR["thread"]
+        if thread is None or not thread.is_alive():  # A failed copy left a dead thread behind
+            _MIRROR["thread"] = threading.Thread(target=run_mirror, name="checkpoint-mirror")
+            _MIRROR["thread"].start()
+
+
+def run_mirror():
+    """Copy queued checkpoints and their sidecars to MIRROR_DIR (temp name + os.replace)."""
+    MIRROR_DIR.mkdir(parents=True, exist_ok=True)
+    while True:
+        with _MIRROR["lock"]:
+            if not _MIRROR["pending"]:
+                _MIRROR["thread"] = None
+                return
+            name, (src, sidecar) = _MIRROR["pending"].popitem()
+        dst = MIRROR_DIR / name
+        tmp = dst.with_name(name + ".tmp")
+        with src, open(tmp, "wb") as out:
+            shutil.copyfileobj(src, out, 16 << 20)
+        os.replace(tmp, dst)
+        write_json(dst.with_suffix(".json"), sidecar)  # Sidecar last: it vouches for the copy
+
+
+def wait_mirror():
+    """Block until the Drive copies have finished (before a session may close)."""
+    while True:
+        thread = _MIRROR["thread"]
+        if thread is None or not thread.is_alive():
+            return
+        thread.join()
 
 
 def latest_checkpoint():
     """Path of the newest checkpoint of local disk and mirror, copied to local disk, or None."""
-    # How: read both "last.json" sidecars; newest by (STAGE_ORDER index of stage, step)
-    # How: mirror newer -> shutil.copyfile to CHECKPOINT_DIR, check the sidecar sha256
-    # How: a checkpoint whose config snapshot differs from config.py in a model-shape setting
-    # How: raises InvalidInput (resume with changed architecture is refused, not guessed)
-    # Test: TU-PF-38, TU-PF-39
-    raise NotImplementedError
+    # Newest by (stage order, step); valid = the sidecar's sha256 matches; local wins a tie
+    found = []
+    for rank, folder in enumerate((MIRROR_DIR, CHECKPOINT_DIR)):
+        sidecar = folder / "last.json"
+        if sidecar.is_file() and (folder / "last.pt").is_file():
+            meta = orjson.loads(sidecar.read_bytes())
+            found.append(((list(STAGES).index(meta["stage"]), meta["step"], rank), folder, meta))
+
+    path = CHECKPOINT_DIR / "last.pt"
+    for _, folder, meta in sorted(found, key=lambda f: f[0], reverse=True):
+        if folder == CHECKPOINT_DIR:
+            if hash_bytes(path) != meta["sha256"]:
+                print(f"Checkpoint {path} does not match its sidecar, skipped")
+                continue
+        else:  # Mirror newer: copied and checked before it replaces the local checkpoint
+            CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            shutil.copyfile(folder / "last.pt", tmp)
+            if hash_bytes(tmp) != meta["sha256"]:
+                print(f"Mirror checkpoint {folder / 'last.pt'} does not match its sidecar, skipped")
+                tmp.unlink()
+                continue
+            os.replace(tmp, path)
+            write_json(path.with_suffix(".json"), meta)
+
+        # Resume with a changed architecture is refused, not guessed
+        current = config_snapshot()
+        changed = [k for k in SHAPE_SETTINGS if meta["shape"].get(k) != current[k]]
+        if changed:
+            raise InvalidInput(f"checkpoint {path} was trained with other model-shape settings "
+                               f"{changed}; move it away to start fresh")
+        return path
+    return None
 
 
-def load_checkpoint(path, model, optimizer, scheduler, scaler):
+def load_checkpoint(path, model, optimizer=None, scheduler=None, scaler=None, ema=None):
     """Restore the training state in place; returns the state dict (stage, epoch, step, ...)."""
-    # How: torch.load(path, map_location="cpu", weights_only=True); load_state_dict each part
-    # How: optimizer states moved to DEVICE by load_state_dict; torch.set_rng_state(ckpt["rng"])
-    # How: the caller slices data.stage_items at state["item"] so the epoch continues exactly
-    # Test: TU-PF-38
-    raise NotImplementedError
+    # The caller slices data.stage_items at state["item"] so the epoch continues exactly
+    ckpt = torch.load(path, map_location="cpu", weights_only=True)
+    model.load_state_dict(ckpt["model"])
+    for part, target in (("ema", ema), ("optimizer", optimizer), ("scheduler", scheduler),
+                         ("scaler", scaler)):
+        if target is not None:
+            target.load_state_dict(ckpt[part])  # Optimizer states move to the parameter device
+    torch.set_rng_state(ckpt["rng"]["torch"])
+    if "cuda" in ckpt["rng"] and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(ckpt["rng"]["cuda"])
+    return ckpt["state"]
 
 
 def decode_dense(dense, k=None):
@@ -140,14 +520,16 @@ def decode(outputs, batch):
     """Candidate tensors per view in sheet px: dense masks and peaks, rooms, lines, annotations."""
     # TODO PF-25 (M2): Shared decode of vector, annotation and relation outputs
     # How: last decoder layer only; class prob = softmax, score = max over real classes
-    # How: rooms: queries with score > SCORE_MIN; vertices with sigmoid(corner) > CORNER_MIN form
-    # How: the ring (>= 3 vertices else dropped); type = argmax
+    # How: rooms: room_rings (the rule evaluate uses), rings of the kept vertices
     # How: lines: score > SCORE_MIN -> wall faces and openings (type door / window)
     # How: annotations: dimensions -> seg from the box axis, ext from the ext offsets; texts and
     # How: symbols -> boxes; dim_text = argmax_t sigmoid(labels logit) if > EDGE_MIN else -1
     # How: relations: sigmoid(rel_logit) > EDGE_MIN between kept queries -> (type, src, dst, score)
     # How: all coordinates: view [0, 1] -> view px -> sheet px by the inverse data.view_transform
     # How: returns per view a dict of device tensors; to_graph moves them to the host once
+    # How: evaluate gains line F1 (endpoint distance <= 5 px), dimension, text and symbol F1 (box
+    # How: centre <= 5 px and class) and relation F1 per type from these candidates, counted
+    # How: like the room F1 (matched_pairs) so SELECT of the vector and later stages resolves
     # Fast: one masked selection per field, no per-query Python
     # Test: TU-PF-41
     raise NotImplementedError
