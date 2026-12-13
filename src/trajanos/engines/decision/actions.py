@@ -2,7 +2,7 @@
 
 from collections import namedtuple
 
-from trajanos.engines.decision.config import DEFAULT_COSTS, DEFAULT_NOISE, P_FIND
+from trajanos.engines.decision.config import DEFAULT_COSTS, DEFAULT_NOISE
 
 # Observation models: how an outcome y depends on one pool sample (x_s, k_s)
 # linear:      y = h^T x + e, e ~ N(0, r), h a fixed sparse row (idx, coef)

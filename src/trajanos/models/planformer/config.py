@@ -1,8 +1,12 @@
 """Shared PlanFormer settings: paths, views, backbone, queries, classes, stages, loss weights."""
 
 from trajanos.config import DATA_DIR, MODEL_DIR
-from trajanos.models.shards import (DENSE_TARGETS, OPENING_TYPES, ROOM_TYPES, SYMBOL_CLASSES,
-                                    TARGET_STRIDE)
+from trajanos.models.shards import (
+    DENSE_TARGETS,
+    OPENING_TYPES,
+    ROOM_TYPES,
+    SYMBOL_CLASSES,
+)
 
 # Paths (on Colab DATA_DIR is the local disk; DATA_DIR / "drive" is a symlink to Drive)
 DATASET = "synthetic-v1"

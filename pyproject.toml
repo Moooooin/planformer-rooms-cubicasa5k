@@ -1,13 +1,7 @@
 # Package, dependency groups and tool settings (ruff, pytest markers, import-linter layers).
 
-# TODO ENV-01 (M0): Lock dependencies with uv and verify the tool settings on the scaffold
-# How: `uv lock` -> uv.lock committed; CI and the Dockerfile install with `uv sync --frozen`
-# How:   (extras per service); versions are pinned only through the lock, never guessed here
-# How: verify on a fresh clone: ruff check passes, lint-imports passes on the stubs, pytest
-# How:   collects every stub with exactly one kind marker, TV tests skip without the variable
-# How: pin the image tags of infra/docker-compose.yml (db, minio, mc) by digest at the same time
-# Fast: a locked resolution installs in seconds from the uv cache in CI
-# Test: TN-ENV-07, TN-ENV-08, TN-ENV-09, TN-ENV-10
+# Versions are pinned only through uv.lock (`uv lock` after a change here, `make setup` installs
+# with `uv sync --frozen`); .python-version pins the interpreter to 3.13 (OD-15)
 
 [build-system]
 requires = ["hatchling"]
@@ -37,6 +31,15 @@ api = ["fastapi", "uvicorn[standard]", "psycopg[binary,pool]", "orjson", "pyjwt[
        "boto3"]
 dev = ["pytest", "hypothesis", "ruff", "import-linter", "httpx", "anyio"]
 
+# CPU wheels of torch for developers, CI and the CPU image; Colab keeps its own CUDA torch
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [tool.hatch.version]
 path = "src/trajanos/__init__.py"
 
@@ -45,7 +48,7 @@ packages = ["src/trajanos"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py313"
 extend-exclude = ["apps/workspace", "data", "research/colab"]
 
 [tool.ruff.lint]
