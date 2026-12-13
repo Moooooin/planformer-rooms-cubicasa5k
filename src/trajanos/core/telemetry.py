@@ -1,21 +1,41 @@
-"""Structured log lines with a trace id, and the version string stamped on every result."""
+"""Structured log lines with a trace id, UTC time stamps and the version stamp (GIT_SHA_ENV)."""
+
+import os
+import subprocess
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from functools import cache
+from pathlib import Path
+
+import orjson
+
+from trajanos import __version__
+
+GIT_SHA_ENV = "TRAJANOS_GIT_SHA"  # Set at image build time; a checkout asks git instead
+TRACE = ContextVar("trace", default=None)  # Set by the API per request, by the worker per job
+
+
+def utc_now():
+    """Current UTC time as ISO 8601 text with milliseconds."""
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 def log(event, **fields):
     """Print one JSON line: time, event name, trace id and the given fields."""
-    # TODO CORE-04 (M1): Structured logging without the logging module
-    # How: trace id lives in a contextvars.ContextVar, set by the API per request and by the
-    # How: worker per job, and is passed on inside job payloads
-    # How: print(orjson.dumps({"at": utc iso, "event": event, "trace": trace, **fields}).decode())
-    # Fast: one print per event; nothing is formatted when a field is never read
-    # Test: TU-CORE-04
-    raise NotImplementedError
+    # default=str: a log line never fails on a field orjson cannot write (Path, Fraction, ...)
+    line = {"at": utc_now(), "event": event, "trace": TRACE.get(), **fields}
+    print(orjson.dumps(line, default=str).decode(), flush=True)
 
 
+@cache
 def tool_version():
     """Version string "trajanos@<version>+<git sha>" for events, results and artifacts."""
-    # TODO CORE-05 (M1): Tool version stamp
-    # How: package __version__ plus the sha from the TRAJANOS_GIT_SHA variable set at build time,
-    # How: falling back to `git rev-parse --short HEAD` in a checkout; computed once at import
-    # Test: TU-CORE-04
-    raise NotImplementedError
+    sha = os.environ.get(GIT_SHA_ENV)
+    if not sha:
+        try:
+            result = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True,
+                                    text=True, cwd=Path(__file__).parent, timeout=5)
+            sha = result.stdout.strip() if result.returncode == 0 else ""
+        except OSError:  # No git binary (installed package without a checkout)
+            sha = ""
+    return f"trajanos@{__version__}+{sha or 'unknown'}"
