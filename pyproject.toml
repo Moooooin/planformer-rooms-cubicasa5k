@@ -1,0 +1,145 @@
+# Package, dependency groups and tool settings (ruff, pytest markers, import-linter layers).
+
+# TODO ENV-01 (M0): Lock dependencies with uv and verify the tool settings on the scaffold
+# How: `uv lock` -> uv.lock committed; CI and the Dockerfile install with `uv sync --frozen`
+# How:   (extras per service); versions are pinned only through the lock, never guessed here
+# How: verify on a fresh clone: ruff check passes, lint-imports passes on the stubs, pytest
+# How:   collects every stub with exactly one kind marker, TV tests skip without the variable
+# How: pin the image tags of infra/docker-compose.yml (db, minio, mc) by digest at the same time
+# Fast: a locked resolution installs in seconds from the uv cache in CI
+# Test: TN-ENV-07, TN-ENV-08, TN-ENV-09, TN-ENV-10
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trajanos"
+dynamic = ["version"]
+description = "Agentic engineering OS for building-permit planning"
+readme = "README.md"
+# Note: OD-15 - the floor equals the Colab runtime's Python (3.13); CI tests exactly this minor
+requires-python = ">=3.13"
+dependencies = [
+    "numpy",  # Arrays everywhere (geometry, numerics, engines)
+    "orjson",  # Canonical JSON, hashing, API responses
+    "jsonschema",  # Action and query schemas (core.runtime.tools)
+    "pyyaml",  # Rule packs (yaml.safe_load)
+]
+
+[project.optional-dependencies]
+ml = ["torch", "torch-geometric", "scipy"]
+geo = ["shapely", "pyproj", "ezdxf", "opencv-python-headless"]
+# Note: tracker (W&B or MLflow) joins once OD-10 is decided
+train = ["trajanos[ml,geo]", "transformers", "safetensors", "scikit-learn", "pyarrow"]
+# Server processes (API and workers): web stack, database, object storage, tokens
+api = ["fastapi", "uvicorn[standard]", "psycopg[binary,pool]", "orjson", "pyjwt[crypto]",
+       "boto3"]
+dev = ["pytest", "hypothesis", "ruff", "import-linter", "httpx", "anyio"]
+
+[tool.hatch.version]
+path = "src/trajanos/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trajanos"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["apps/workspace", "data", "research/colab"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"apps/api/*.py" = ["B008"]  # FastAPI declares dependencies as defaults: ctx=Depends(...)
+
+[tool.ruff.lint.isort]
+known-first-party = ["trajanos", "apps", "research", "tools"]
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib -rs --strict-markers"
+pythonpath = ["."]
+testpaths = ["tests"]
+# One marker per test kind; tests/conftest.py assigns it from the folder, files stay plain
+markers = [
+    "unit: one function against hand-checked values (TU)",
+    "property: Hypothesis invariants on generated inputs (TP)",
+    "differential: two independent implementations agree (TD)",
+    "golden: stored expected results of fixtures and reviewed cases (TG)",
+    "metamorphic: a known input change gives a known output change (TM)",
+    "regression: seeded metrics stay within tolerance (TR)",
+    "incremental: incremental recalculation equals full recompute (TI)",
+    "fault_injection: an injected fault gives the expected response (TF)",
+    "integration: several packages with real services (TN)",
+    "e2e: whole workflow through the API (TE)",
+    "security: tenant isolation, injection, licence firewall (TS)",
+    "validation: real plans and applications, only with TRAJANOS_REAL_DATA (TV)",
+]
+
+# Layer rules of docs/architecture/overview.md (ADR-002). regulations/ is not a package
+# (rule packs are loaded by file path); its import rule is checked by tests/integration
+# test_env_repo.py instead.
+[tool.importlinter]
+root_packages = ["trajanos", "apps", "research"]
+
+[[tool.importlinter.contracts]]
+name = "core imports no other layer"
+type = "forbidden"
+source_modules = ["trajanos.core"]
+forbidden_modules = ["trajanos.integrations", "trajanos.models", "trajanos.engines",
+                     "trajanos.agents", "trajanos.modules"]
+
+[[tool.importlinter.contracts]]
+name = "integrations import only core"
+type = "forbidden"
+source_modules = ["trajanos.integrations"]
+forbidden_modules = ["trajanos.models", "trajanos.engines", "trajanos.agents",
+                     "trajanos.modules"]
+
+# engines.reconstruction stays open to models: DAGN and PlanFormer training run the solver in the
+# loop, and models/dagn returns engines.reconstruction.problem.FactorPredictions
+[[tool.importlinter.contracts]]
+name = "models import only core; training code may call engines.reconstruction"
+type = "forbidden"
+source_modules = ["trajanos.models"]
+forbidden_modules = ["trajanos.integrations", "trajanos.agents", "trajanos.modules",
+                     "trajanos.engines.computation", "trajanos.engines.compliance",
+                     "trajanos.engines.verification", "trajanos.engines.decision",
+                     "trajanos.engines.design"]
+
+[[tool.importlinter.contracts]]
+name = "models that engines import never import engines (no cycles)"
+type = "forbidden"
+source_modules = ["trajanos.models.perception_interface", "trajanos.models.calibration",
+                  "trajanos.models.registry"]
+forbidden_modules = ["trajanos.engines"]
+
+[[tool.importlinter.contracts]]
+name = "engines import only core, models.perception_interface and models.calibration"
+type = "forbidden"
+source_modules = ["trajanos.engines"]
+forbidden_modules = ["trajanos.integrations", "trajanos.agents", "trajanos.modules",
+                     "trajanos.models.planformer", "trajanos.models.dagn",
+                     "trajanos.models.distillation", "trajanos.models.registry"]
+
+[[tool.importlinter.contracts]]
+name = "agents import only core and integrations.llm"
+type = "forbidden"
+source_modules = ["trajanos.agents"]
+forbidden_modules = ["trajanos.models", "trajanos.engines", "trajanos.modules",
+                     "trajanos.integrations.cad", "trajanos.integrations.bim",
+                     "trajanos.integrations.gis", "trajanos.integrations.pdf",
+                     "trajanos.integrations.ocr", "trajanos.integrations.export"]
+
+[[tool.importlinter.contracts]]
+name = "the product never imports apps or research"
+type = "forbidden"
+source_modules = ["trajanos"]
+forbidden_modules = ["apps", "research"]
+
+[[tool.importlinter.contracts]]
+name = "apps never import research"
+type = "forbidden"
+source_modules = ["apps"]
+forbidden_modules = ["research"]

@@ -1,0 +1,41 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.hypothesis/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+apps/workspace/dist/
+apps/workspace/test-results/
+apps/workspace/playwright-report/
+
+# Data, weights and run outputs: never in git (real plans and applications are confidential)
+/data/*
+!/data/README.md
+/research/experiments/results/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.npz
+!tests/fixtures/**/*.npz
+wandb/
+mlruns/
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+.claude/settings.local.json

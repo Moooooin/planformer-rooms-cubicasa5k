@@ -1,0 +1,164 @@
+"""Shared PlanFormer settings: paths, views, backbone, queries, classes, stages, loss weights."""
+
+from trajanos.config import DATA_DIR, MODEL_DIR
+from trajanos.models.shards import (DENSE_TARGETS, OPENING_TYPES, ROOM_TYPES, SYMBOL_CLASSES,
+                                    TARGET_STRIDE)
+
+# Paths (on Colab DATA_DIR is the local disk; DATA_DIR / "drive" is a symlink to Drive)
+DATASET = "synthetic-v1"
+DATASET_DIR = DATA_DIR / "shards" / "planformer" / DATASET  # Copied by shards.copy_dataset
+FEATURE_DIR = DATA_DIR / "features" / "planformer" / DATASET  # Frozen-backbone cache
+MODEL_PATH = MODEL_DIR / "planformer" / "planformer.pt"  # Weights of the latest run
+QUALITY_PATH = MODEL_DIR / "planformer" / "quality.npz"  # OOD statistics (quality.py)
+CHECKPOINT_DIR = MODEL_DIR / "planformer" / "checkpoints"  # Local disk
+MIRROR_DIR = DATA_DIR / "drive" / "runs" / "planformer"  # Checkpoint copies; skipped if missing
+
+# Backbone: loaded as the official DINOv3 README shows (torch.hub, source="local")
+BACKBONE = "dinov3_vits16"  # Note: or "dinov3_vitb16"; confirm the model id and licence on the
+# model card (OD-05) before the first run and record both in the run ledger
+DINOV3_REPO = DATA_DIR / "vendor" / "dinov3"  # Clone of the official repository
+BACKBONE_WEIGHTS = MODEL_DIR / "backbones" / f"{BACKBONE}.pth"  # Downloaded after licence accept
+BACKBONE_LICENCE = "unknown"  # Until OD-05 is decided; the registry inherits it to PlanFormer
+EMBED_DIM = {"dinov3_vits16": 384, "dinov3_vitb16": 768}
+BACKBONE_LAYERS = (2, 5, 8, 11)  # Blocks whose outputs are fused (both variants have 12 blocks)
+PATCH = 16
+PIXEL_MEAN = (0.485, 0.456, 0.406)  # Note: normalisation of the web-image weights; check the card
+PIXEL_STD = (0.229, 0.224, 0.225)
+UNFREEZE_BLOCKS = 4  # Last blocks (and the final norm) trained in the joint stage
+LAYER_DECAY = 0.75  # Learning rate of block b: LR * BACKBONE_LR_SCALE * LAYER_DECAY^(11 - b)
+BACKBONE_LR_SCALE = 0.1
+
+# Views
+IMAGE_SIZE = 1024  # Global view (whole sheet, letterboxed) and detail crops share this size
+NATIVE_DPI = 200  # Inference resamples to clip(dpi, DPI_RANGE[0], NATIVE_DPI) before tiling
+DPI_RANGE = (150, 300)  # Training rasters span this (scale augmentation); outside: quality flag
+DETAIL_CROPS = 2  # Native-resolution crops per sheet and step
+INK_CROP_SHARE = 0.8  # Share of detail crops centred by ink density (rest uniform)
+ROT90 = True  # Random quarter turns of views (exact on the target grid)
+FLIP = False  # Note: mirrors text, unrealistic for drawings
+TILE = 1024  # Inference tiles at NATIVE_DPI
+OVERLAP = 256  # Each tile owns its centre; OVERLAP / 2 margin is context only
+TILE_BATCH = 8
+BLANK_STD = 2.0  # Tiles with a grey-value std below this are skipped (paper margins)
+VISIBLE_MIN = 0.5  # An object cut by a crop border counts if this share of it is visible,
+MIN_SEG_PX = 8  # else it is an "ignore" target; segments shorter than this inside are dropped
+
+# Feature cache (frozen-backbone stage)
+CACHE_SPLITS = ("train", "val")
+CACHE_SHEETS = {"train": 4000, "val": 400}  # 2 views per sheet, ~12.6 MB per view (ViT-S, fp16)
+CACHE_CROPS = 1  # Fixed detail crops per sheet next to the global view
+CACHE_MAX_GB = 120  # Refuse to start above this or above 80 % of the free local disk
+
+# Fusion and decoder
+FPN_DIMS = (128, 256, 256, 256)  # Strides 4, 8, 16, 32 (stride 4 kept thin: memory at 256 x 256)
+STEM_DIMS = (32, 64, 128)  # High-resolution CNN stem at strides 2, 4, 8
+D_MODEL = 256
+DEC_LAYERS = 6  # Plan 4: 4-6 decoder layers
+DEC_HEADS = 8
+DEC_POINTS = 4  # Sampling points per head, level and query
+LEVELS = 4
+FFN_DIM = 1024
+DROPOUT = 0.0
+POLY_QUERIES = 48  # Room polygons per global view
+POLY_VERTICES = 32  # Vertex slots per polygon; shorter rings are padded with collinear points
+LINE_QUERIES = 300  # Wall faces and openings per detail view
+ANNO_QUERIES = 200  # Dimensions, texts and symbols per detail view
+VIEW_QUERIES = {"global": ("poly",), "detail": ("line", "anno")}  # Query groups per view type
+REL_DIM = 64  # Bilinear relation embedding size
+
+# Classes ("none" is the extra last logit of every query group)
+LINE_CLASSES = ("wall_face",) + OPENING_TYPES
+ANNO_CLASSES = ("dimension", "text") + tuple(f"symbol_{c}" for c in SYMBOL_CLASSES)
+POLY_CLASSES = ROOM_TYPES
+DENSE_CHANNELS = DENSE_TARGETS + ("junction_dx", "junction_dy", "endpoint_dx", "endpoint_dy")
+REL_TYPES = ("hosts", "touches", "touches_opening", "labels", "chain", "parallel", "orthogonal")
+REL_GROUPS = {  # Relation -> (source query group, target query group, symmetric)
+    "hosts": ("line", "line", False), "touches": ("anno", "line", False),
+    "touches_opening": ("anno", "line", False), "labels": ("anno", "anno", False),
+    "chain": ("anno", "anno", True), "parallel": ("line", "line", True),
+    "orthogonal": ("line", "line", True),
+}
+STRUCT_RELS = ("hosts", "parallel", "orthogonal")  # Topology loss
+ASSOC_RELS = ("touches", "touches_opening", "labels", "chain")  # Association loss
+
+# Decode (perception yields candidates, never facts: thresholds are low on purpose)
+SCORE_MIN = 0.3
+PEAK_MIN = 0.3
+MAX_PEAKS = 4096  # Per view or stitched sheet
+NMS_KERNEL = 3  # Max-pool window of the peak picking
+CORNER_MIN = 0.5
+EDGE_MIN = 0.3
+MERGE_ANGLE_DEG = 2.0  # Collinear segments of one class closer than these merge across tiles
+MERGE_OFFSET_PX = 3.0
+MERGE_GAP_PX = 8.0
+SNAP_PX = 12.0  # Room vertices from the global view snap to junction peaks within this
+JUNCTION_WALL_PX = 6.0  # "connects": junction within this of a wall-face end
+BOUNDS_PX = 6.0  # "bounds": room edge within this of a parallel wall face, overlap > 50 %
+
+# Training
+BATCH_SHEETS = 4  # Per step: 4 global + 4 * DETAIL_CROPS detail views
+NUM_WORKERS = 4  # Note: Colab A100 has 12 vCPUs, T4 2; set to the CPU count of the runtime
+PREFETCH = 4
+LR = 2e-4
+WEIGHT_DECAY = 0.05
+WARMUP_STEPS = 1000
+CLIP_NORM = 0.1
+AMP = True  # bfloat16 autocast where supported (A100, L4), else float16 + GradScaler (T4)
+COMPILE = False  # Note: torch.compile of backbone and stem once shapes are fixed and runs long
+CHECKPOINT_MINUTES = 15
+PRINT_STEPS = 200
+EOS_WEIGHT = 0.1  # Class weight of "none" in the query classification losses
+
+# Stage -> trainable parts, data ("cached" features or "images"), epochs, LR scale, losses
+# Parts: backbone_top, stem, fusion, dense, vector, annotation, relation (model.PARTS)
+STAGES = {
+    "dense": {"train": ("stem", "fusion", "dense"), "data": "cached", "epochs": 20, "lr": 1.0,
+              "losses": ("seg", "junction")},
+    "vector": {"train": ("vector",), "data": "cached", "epochs": 30, "lr": 1.0,
+               "losses": ("vector",)},
+    "annotation": {"train": ("annotation", "relation"), "data": "cached", "epochs": 30,
+                   "lr": 1.0, "losses": ("annotation", "association", "topology")},
+    "joint": {"train": ("backbone_top", "stem", "fusion", "dense", "vector", "annotation",
+                        "relation"), "data": "images", "epochs": 20, "lr": 0.5,
+              "losses": ("seg", "junction", "vector", "annotation", "association", "topology")},
+    "aux": {"train": ("backbone_top", "stem", "fusion", "dense", "vector", "annotation",
+                      "relation"), "data": "images", "epochs": 10, "lr": 0.25,
+            "losses": ("seg", "junction", "vector", "annotation", "association", "topology",
+                       "reproj", "nll", "metric")},
+}
+STAGE_ORDER = ("dense", "vector", "annotation", "joint")  # M3 appends "aux"
+
+# Loss weights of plan 4.1: L = sum_t LAMBDA_t * L_t
+LAMBDA_SEG = 1.0
+LAMBDA_JUNCTION = 1.0
+LAMBDA_VECTOR = 1.0
+LAMBDA_ANNOTATION = 1.0
+LAMBDA_TOPOLOGY = 0.5
+LAMBDA_REPROJ = 0.5
+LAMBDA_METRIC = 0.1
+LAMBDA_ASSOCIATION = 0.5
+LAMBDA_NLL = 0.1
+LAMBDA_KD = 0.0  # Set only by models/distillation/train_kd.py (research mode)
+LOSS_WEIGHTS = {
+    "seg": LAMBDA_SEG, "junction": LAMBDA_JUNCTION, "vector": LAMBDA_VECTOR,
+    "annotation": LAMBDA_ANNOTATION, "topology": LAMBDA_TOPOLOGY, "reproj": LAMBDA_REPROJ,
+    "metric": LAMBDA_METRIC, "association": LAMBDA_ASSOCIATION, "nll": LAMBDA_NLL, "kd": LAMBDA_KD,
+}
+
+# Terms inside the losses
+DICE_WEIGHT = 1.0  # L_seg = BCE + DICE_WEIGHT * Dice
+FOCAL_ALPHA = 2.0  # Penalty-reduced focal loss of the heatmaps (CornerNet / CenterNet)
+FOCAL_BETA = 4.0
+OFFSET_WEIGHT = 1.0
+CLS_WEIGHT = 2.0  # Query losses and matching costs share these weights
+L1_WEIGHT = 5.0
+CORNER_WEIGHT = 1.0
+EDGE_WEIGHT = 1.0
+ANGLE_WEIGHT = 1.0
+EXT_WEIGHT = 2.0
+SIGMA_MIN_PX = 0.5  # Floor of the predicted positional std (NLL term)
+RASTER_STRIDE = 8  # Soft rasteriser grid of the reprojection loss
+RASTER_SIGMA = 1.0  # Line half-width of the soft rasteriser, grid cells
+METRIC_SCALE_M = 0.01  # Station errors are divided by this before squaring
+METRIC_PRIOR_SIGMA_M = 0.05  # Prior std of a drawn station position in the metric loss
+LOSS_PROBE_STEPS = 50  # Steps of the loss-scale probe before a stage (logged, plan 4.1)
