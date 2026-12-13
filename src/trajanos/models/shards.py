@@ -211,7 +211,9 @@ def validate_sample(sample):
             pairs = np.asarray(pairs, dtype=np.int64)  # [E, 2]
         except (TypeError, ValueError) as error:
             raise InvalidInput(f"{key}: relation {name} must be [[src, dst]] integers") from error
-        if pairs.size and (pairs.ndim != 2 or pairs.shape[1] != 2):
+        if pairs.size == 0:
+            continue  # A relation name without edges
+        if pairs.ndim != 2 or pairs.shape[1] != 2:
             raise InvalidInput(f"{key}: relation {name} must be [[src, dst]] pairs")
         if np.any((pairs < 0) | (pairs >= count)):
             raise InvalidInput(f"{key}: relation {name} points outside the {src}s or {dst}s")

@@ -27,8 +27,9 @@ ml = ["torch", "torchvision", "torch-geometric", "scipy"]
 geo = ["pyproj", "ezdxf", "opencv-python-headless"]
 # Note: tracker (W&B or MLflow) joins once OD-10 is decided
 # torchmetrics and termcolor: imported by the DINOv3 hubconf.py (torch.hub, source="local")
+# skia-python: raster renderer of research/generator (OD-14; binary wheels for Linux and macOS)
 train = ["trajanos[ml,geo]", "transformers", "safetensors", "scikit-learn", "pyarrow",
-         "torchmetrics", "termcolor"]
+         "torchmetrics", "termcolor", "skia-python"]
 # Server processes (API and workers): web stack, database, object storage, tokens
 api = ["fastapi", "uvicorn[standard]", "psycopg[binary,pool]", "orjson", "pyjwt[crypto]",
        "boto3"]
