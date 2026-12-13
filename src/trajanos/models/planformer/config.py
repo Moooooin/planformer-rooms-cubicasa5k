@@ -50,13 +50,23 @@ DETAIL_CROPS = 2  # Native-resolution crops per sheet and step
 INK_CROP_SHARE = 0.8  # Share of detail crops centred by ink density (rest uniform)
 ROT90 = True  # Random quarter turns of views (exact on the target grid)
 FLIP = False  # Note: mirrors text, unrealistic for drawings
-TILE = 1024  # Inference tiles at NATIVE_DPI
-OVERLAP = 256  # Each tile owns its centre; OVERLAP / 2 margin is context only
+OVERLAP = 256  # Each tile owns its centre; at least OVERLAP / 2 margin is context only
+TILE_ALIGN = 32  # Tile origins on this grid: the P4-P32 cells and ViT patches of tiles line up
 TILE_BATCH = 8
-BLANK_STD = 2.0  # Tiles with a grey-value std below this are skipped (paper margins)
+BLANK_STD = 2.0  # Tiles with a grey-value std below this are skipped (paper margins), measured
+# on a min-pooled 1/8 thumbnail, so one thin line or a small text keeps its tile
+TTA = False  # Note: True averages the logits of the four quarter turns of every tile (4x time)
 VISIBLE_MIN = 0.5  # An object cut by a crop border counts if this share of it is visible,
 MIN_SEG_PX = 8  # else it is an "ignore" target; segments shorter than this inside are dropped
 INK_CELL = 32  # Cell of the ink map (sheet px) from which detail-crop centres are drawn
+# Ink map: darkness below the local paper level on a 1/INK_THUMB thumbnail (INK_CELL multiple),
+# so paper tone, light fields, folds' soft shadows and the table or scanner lid at the border
+# weigh nothing; drawn walls, lines and text are narrower than the median window
+INK_THUMB = 8
+INK_PAPER_WINDOW = 31  # Median window of the paper level, thumbnail px (~250 sheet px)
+INK_MIN = 16  # Grey levels below the paper level that count (dust specks and noise stay below)
+FOLD_SHARE = 0.8  # Straight lines within FOLD_TILT of an axis through this share of the sheet
+FOLD_TILT = 0.1  # are creases (or the sheet frame) and weigh nothing; rad (skewed scans, photos)
 DIM_TICK_MM = 2.0  # Height of the target box of a dimension line on paper (its tick size)
 PEAKS_MAX = 512  # Junction + endpoint targets per detail view (more: first kept, reported)
 REL_MAX = 1024  # Labelled relation pairs per detail view
@@ -303,12 +313,14 @@ DATASET_DIR = DATA_DIR / "datasets" / DATASET  # Local copy (shards.copy_dataset
 # Frozen-backbone cache, shared by the experiments with the same backbone, views and sheets
 FEATURE_DIR = DATA_DIR / "features" / "planformer" / DATASET / (
     f"{BACKBONE}-{IMAGE_SIZE}px-{CACHE_SHEETS['train']}+{CACHE_SHEETS['val']}x{1 + CACHE_CROPS}")
-CHECKPOINT_DIR = MODEL_DIR / "planformer" / RUN_NAME / "checkpoints"  # Local disk, per run
+# Checkpoints on the local disk, per run, outside MODEL_DIR (on Colab MODEL_DIR links to Drive)
+CHECKPOINT_DIR = DATA_DIR / "checkpoints" / "planformer" / RUN_NAME
 MIRROR_DIR = DRIVE_DIR / "runs" / "planformer" / RUN_NAME  # Copies, made only if DRIVE_DIR exists
 # Run folder: settings.json, metrics.jsonl (one line per evaluated epoch), result.json, test.json
 RUN_DIR = Path(os.environ.get("TRAJANOS_RUN_DIR", MODEL_DIR / "planformer" / RUN_NAME))
 BACKBONE_WEIGHTS = BACKBONE_DIR / f"{BACKBONE}.pth"  # Downloaded after licence accept
 BACKBONE_LAYERS = BACKBONE_TAPS[BACKBONE]  # Fused blocks of BACKBONE (feature cache layout)
+TILE = IMAGE_SIZE  # Inference tiles at NATIVE_DPI share a batch with the global view: same size
 LOSS_WEIGHTS = {
     "seg": LAMBDA_SEG, "junction": LAMBDA_JUNCTION, "vector": LAMBDA_VECTOR,
     "annotation": LAMBDA_ANNOTATION, "topology": LAMBDA_TOPOLOGY, "reproj": LAMBDA_REPROJ,

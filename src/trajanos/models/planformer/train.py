@@ -231,7 +231,7 @@ if __name__ == "__main__":
     engine.write_json(RUN_DIR / "result.json", {
         "version": version, "weights": entry["path"], "sha256": entry["sha256"],
         "licence": entry["licence"], "metrics": metrics, "stages": list(RUN_STAGES),
-        "finished_at": utc_now(),
+        "dataset_hash": manifest["hash"], "finished_at": utc_now(),
     })
     engine.wait_mirror()  # Drive copies are complete before the session may close
     print(f"Final {RUN_NAME}: planformer {version} ({entry['licence']})  "

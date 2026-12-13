@@ -6,6 +6,7 @@ from torch import nn
 from torchvision.models import ConvNeXt_Tiny_Weights, convnext_tiny
 from torchvision.ops import roi_align
 
+from trajanos.core.errors import NotFound
 from trajanos.models.planformer.config import (
     BACKBONE,
     BACKBONE_DIR,
@@ -51,11 +52,17 @@ class Backbone(nn.Module):
         if vit is not None:
             self.vit = vit
         elif name in ("dinov3_vits16", "dinov3_vitb16"):
-            # README "Pretrained backbones (via PyTorch Hub)"
-            weights = str(BACKBONE_DIR / f"{name}.pth")
-            self.vit = torch.hub.load(
-                str(DINOV3_REPO), name, source="local", weights=weights, pretrained=pretrained
-            )
+            # README "Pretrained backbones (via PyTorch Hub)"; the weights file is loaded here,
+            # strict like the hub: its file:// download caches by file name, so a replaced file
+            # (other weights under the same name) would silently load the stale cached copy
+            weights = BACKBONE_DIR / f"{name}.pth"
+            if pretrained and not weights.is_file():
+                raise NotFound(f"{name} weights missing at {weights}: accept the DINOv3 licence "
+                               f"(OD-05) and place the checkpoint there")
+            self.vit = torch.hub.load(str(DINOV3_REPO), name, source="local", pretrained=False)
+            if pretrained:
+                state = torch.load(weights, map_location="cpu", weights_only=True)
+                self.vit.load_state_dict(state, strict=True)
         elif name == "convnext_tiny":
             weights = ConvNeXt_Tiny_Weights.IMAGENET1K_V1 if pretrained else None
             self.vit = ConvNeXtTaps(convnext_tiny(weights=weights))

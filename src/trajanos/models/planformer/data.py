@@ -32,9 +32,14 @@ from trajanos.models.planformer.config import (
     CACHE_CROPS,
     DETAIL_CROPS,
     DIM_TICK_MM,
+    FOLD_SHARE,
+    FOLD_TILT,
     IMAGE_SIZE,
     INK_CELL,
     INK_CROP_SHARE,
+    INK_MIN,
+    INK_PAPER_WINDOW,
+    INK_THUMB,
     LINE_QUERIES,
     MIN_SEG_PX,
     NUM_WORKERS,
@@ -176,9 +181,8 @@ def view_boxes(image, generator, n_detail, fixed=None):
     if fixed is not None:
         return np.asarray(fixed[0], np.float64), np.asarray(fixed[1], np.int64), scale
 
-    # Crop centres: with INK_CROP_SHARE a cell of the ink map (dark share at 1 / INK_CELL), else
-    # uniform on the sheet
-    ink = 255 - area_resize(image, INK_CELL).astype(np.float64)
+    # Crop centres: with INK_CROP_SHARE a cell of the ink map, else uniform on the sheet
+    ink = ink_map(image)
     centre = generator.random((n_detail, 2)) * (w, h)
     use_ink = generator.random(n_detail) < INK_CROP_SHARE
     if ink.sum() > 0:
@@ -196,6 +200,45 @@ def view_boxes(image, generator, n_detail, fixed=None):
     if ROT90:
         rot[1:] = generator.integers(4, size=n_detail)
     return boxes, rot, scale
+
+
+def ink_map(image):
+    """Ink weight [ceil(H / INK_CELL), ceil(W / INK_CELL)]: darkness below the local paper level."""
+    # Thumbnail of the whole k x k squares, the last row and column repeated over the rest (white
+    # padding would lift the paper level of a dark border)
+    h, w = image.shape
+    k = INK_THUMB
+    grey = cv2.resize(image[: h // k * k, : w // k * k], (w // k, h // k),
+                      interpolation=cv2.INTER_AREA)
+    grey = cv2.copyMakeBorder(grey, 0, math.ceil(h / k) - h // k, 0, math.ceil(w / k) - w // k,
+                              cv2.BORDER_REPLICATE)
+
+    # Paper level: a median keeps steps and ramps (a table or lid band at the border stays its own
+    # level, as do light fields) and removes what is narrower than half its window (the drawing)
+    dark = cv2.medianBlur(grey, INK_PAPER_WINDOW).astype(np.int16) - grey
+    ink = np.where(dark > INK_MIN, dark, 0).astype(np.float32)
+
+    # Creases: straight lines near an axis through FOLD_SHARE of the sheet, found on the faint map
+    # (a crease is about INK_MIN dark) by Hough votes and removed 3 thumbnail px wide
+    faint = (dark > INK_MIN // 2).astype(np.uint8)
+    crease = np.zeros_like(faint)
+    th, tw = faint.shape
+    tilt, reach = FOLD_TILT, th + tw
+    for lo, hi, length in ((0, tilt, th), (math.pi / 2 - tilt, math.pi / 2 + tilt, tw),
+                           (math.pi - tilt, math.pi, th)):
+        lines = cv2.HoughLines(faint, 1, math.pi / 720, int(FOLD_SHARE * length),
+                               min_theta=lo, max_theta=hi)
+        for rho, theta in lines[:, 0] if lines is not None else ():
+            x, y = rho * math.cos(theta), rho * math.sin(theta)  # Foot of the normal
+            dx, dy = -math.sin(theta) * reach, math.cos(theta) * reach  # Along the line
+            cv2.line(crease, (round(x - dx), round(y - dy)), (round(x + dx), round(y + dy)), 1, 3)
+    ink[crease > 0] = 0
+
+    # Cells: ink summed over the (INK_CELL / INK_THUMB)^2 thumbnail px of each cell
+    n = INK_CELL // k
+    ch, cw = math.ceil(th / n), math.ceil(tw / n)
+    ink = np.pad(ink, ((0, ch * n - th), (0, cw * n - tw)))
+    return ink.reshape(ch, n, cw, n).sum(axis=(1, 3), dtype=np.float64)
 
 
 def crop(array, x0, y0, size, fill):
