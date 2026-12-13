@@ -172,6 +172,8 @@ SHAPE_SETTINGS = (
 )
 PRINT_STEPS = 200
 EMA_DECAY = 0.999  # Exponential moving average of the weights after every step; 0 = off
+EMA_WARMUP = 10  # Decay of EMA update n = min(EMA_DECAY, (1 + n) / (EMA_WARMUP + n)), so early runs
+# are not evaluated on near-initial weights (0.999 alone averages ~1,000 steps)
 MAX_NONFINITE = 20  # Consecutive steps with a non-finite loss that abort the run
 EOS_WEIGHT = 0.1  # Class weight of "none" in the query classification losses
 
@@ -244,8 +246,9 @@ EXPERIMENTS = {
     "base": {},  # DINOv3 ViT-S/16 frozen, cached features of fixed views, dense stage
     "smoke": {"CACHE_SHEETS": {"train": 64, "val": 32}, "STAGES": {"dense": {"epochs": 2}},
               "WARMUP_STEPS": 20},  # Pipeline check in minutes: cache, train, resume, register
-    "sanity": {"BACKBONE": "none", "CACHE_SHEETS": {"train": 400, "val": 42},
-               "STAGES": {"dense": {"epochs": 6}}, "WARMUP_STEPS": 50},  # Learns without weights
+    # Learning check without pretrained weights, about 15 min on a laptop GPU (MPS)
+    "sanity": {"BACKBONE": "none", "IMAGE_SIZE": 512, "LR": 1e-3, "WARMUP_STEPS": 50,
+               "CACHE_SHEETS": {"train": 400, "val": 42}, "STAGES": {"dense": {"epochs": 6}}},
     # Backbone (live on the same fixed views where a second cache would not fit the disk)
     "vitb16": {"BACKBONE": "dinov3_vitb16", "FEATURE_CACHE": False},  # A cache: ~220 GB
     "convnext": {"BACKBONE": "convnext_tiny", "FEATURE_CACHE": False},  # ImageNet-1k (OD-05)

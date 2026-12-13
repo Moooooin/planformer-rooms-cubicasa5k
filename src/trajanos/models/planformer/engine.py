@@ -12,7 +12,7 @@ import orjson
 import torch
 import torch.nn.functional as F
 from scipy.optimize import linear_sum_assignment
-from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
+from torch.optim.swa_utils import AveragedModel
 
 from trajanos.core.errors import InvalidInput, NumericalFailure
 from trajanos.core.hashing import hash_bytes
@@ -31,6 +31,7 @@ from trajanos.models.planformer.config import (
     DEC_LAYERS,
     DRIVE_DIR,
     EMA_DECAY,
+    EMA_WARMUP,
     LAYER_DECAY,
     LR,
     MASK_THRESHOLD,
@@ -372,11 +373,23 @@ def make_optimizer(model, stage, total_steps):
     return optimizer, torch.optim.lr_scheduler.LambdaLR(optimizer, schedule)
 
 
+@torch.no_grad()
+def ema_update(ema_params, params, n_averaged):
+    """In-place EMA step (as torch's get_ema_multi_avg_fn) with the EMA_WARMUP decay ramp."""
+    n = int(n_averaged)  # Updates so far, saved with the EMA -> exact on resume
+    decay = min(EMA_DECAY, (1 + n) / (EMA_WARMUP + n))
+    if torch.is_floating_point(ema_params[0]) or torch.is_complex(ema_params[0]):
+        torch._foreach_lerp_(ema_params, params, 1 - decay)
+    else:
+        for p_ema, p_model in zip(ema_params, params, strict=True):
+            p_ema.copy_(p_ema * decay + p_model * (1 - decay))
+
+
 def make_ema(model):
     """Exponential moving average of the weights (EMA_DECAY, buffers included), None if off."""
     if EMA_DECAY == 0:
         return None
-    return AveragedModel(model, multi_avg_fn=get_ema_multi_avg_fn(EMA_DECAY), use_buffers=True)
+    return AveragedModel(model, multi_avg_fn=ema_update, use_buffers=True)
 
 
 def config_snapshot():
