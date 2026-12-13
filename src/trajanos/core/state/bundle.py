@@ -11,7 +11,7 @@ def export_bundle(snapshot):
     # How:  "hash": snapshot.hash, "objects": [snapshot.objects[i] for i in sorted(objects)]}
     # How: written to disk with core.hashing.canonical_json, so a bundle file is byte-stable
     # How: import_bundle and bundle_changes below belong to this task
-    # Fast: no copies of the obj dicts; canonical_json serialises in one orjson call
+    # Fast: no copies of the obj dicts; canonical_json serialises in one C-level json.dumps call
     # Test: TU-STATE-10, TP-STATE-03
     raise NotImplementedError
 

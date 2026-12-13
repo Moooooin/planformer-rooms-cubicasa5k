@@ -1,27 +1,33 @@
 """Exact rational geometry kernel: conversion, shoelace, orientation, point in ring, simplicity."""
 
+import math
+import re
+from fractions import Fraction
+
+from trajanos.core.errors import InvalidInput
+
 # Shewchuk's static error bound for orient2d in float64 (u = 2^-53): (3 + 16u) u
 ORIENT_ERRBOUND = (3.0 + 16.0 * 2.0**-53) * 2.0**-53
+# Exact strings: "12", "-0.5", "3.26", "7/3"; no exponent, nan, inf or zero denominator
+EXACT_TEXT = re.compile(r"-?\d+(\.\d+)?|-?\d+/0*[1-9]\d*", re.ASCII)
 
 
 def to_fraction(x):
     """Exact Fraction of an exact value: Fraction, int or exact string ("3.26", "7/3")."""
-    # TODO NUM-01 (M1): Exact values in, Fractions out, estimates refused
-    # How: Fraction -> itself; int (not bool) -> Fraction(x); str -> Fraction(x.strip())
-    # How: Fraction(str) already accepts "3.26", "-0.5", "7/3"; reject "nan", "inf", exponents
-    # How: float, numpy scalars and bool raise InvalidInput: a JSON number is never exact
-    # How: integer_grid below belongs to the same task
-    # Test: TU-NUM-01
-    raise NotImplementedError
+    if isinstance(x, Fraction):
+        return x
+    if isinstance(x, int) and not isinstance(x, bool):
+        return Fraction(x)
+    if isinstance(x, str) and EXACT_TEXT.fullmatch(x.strip()):
+        return Fraction(x.strip())
+    # float (numpy too) and bool end here: a JSON number is never exact
+    raise InvalidInput(f"not an exact value (Fraction, int or exact string): {x!r}")
 
 
 def integer_grid(values):
     """Common denominator D and the integers v * D of a sequence of Fractions."""
-    # How: D = math.lcm(*(v.denominator for v in values))
-    # How: ints = [v.numerator * (D // v.denominator) for v in values]
-    # How: x and y share one D so cross products stay exact integers scaled by D^2
-    # Fast: Python int arithmetic, one lcm per call; avoids gcd normalisation in every product
-    raise NotImplementedError
+    denom = math.lcm(*(v.denominator for v in values))
+    return denom, [v.numerator * (denom // v.denominator) for v in values]
 
 
 def twice_area(xy):
