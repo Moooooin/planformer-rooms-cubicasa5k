@@ -1,9 +1,22 @@
 """DATASETS table with licence class and allowed USES, splits, and the frozen-test guard."""
 
+import os
 from pathlib import Path
 
+import numpy as np
+import orjson
+
 from trajanos.config import DATA_DIR, REAL_DATA_DIR
-from trajanos.core.errors import TrajanosError
+from trajanos.core.errors import (
+    InvalidInput,
+    LicenceViolation,
+    NotFound,
+    PermissionDenied,
+    TrajanosError,
+)
+from trajanos.core.hashing import canonical_json, content_hash, hash_bytes, merkle_root
+from trajanos.core.telemetry import utc_now
+from trajanos.models.shards import MANIFEST, assign_split, read_manifest
 
 REPO = Path(__file__).resolve().parents[2]
 # REAL is data/real of data/README.md: case c lives at REAL / c / {original,derived,groundtruth}
@@ -73,65 +86,128 @@ class FrozenTestViolation(TrajanosError):
     status = 403
 
 
+_FROZEN = {}  # (path, mtime_ns, size) -> (entries, {dataset: frozenset of cases})
+_FILE_HASHES = {}  # (path, size, mtime_ns) -> hash; dataset files are hashed once per process
+
+
+def entry_of(name):
+    """DATASETS entry of a name; NotFound listing the known datasets."""
+    if name not in DATASETS:
+        raise NotFound(f"unknown dataset {name!r}, known: {sorted(DATASETS)}")
+    return DATASETS[name]
+
+
 def dataset(name, use, product=False):
     """Registry entry of a dataset for one use, after the use and licence checks."""
-    # TODO DATA-01 (M1): Registry lookups with use and licence checks
-    # How: unknown name -> core.errors.NotFound listing DATASETS; use not in USES -> InvalidInput
-    # How: use not in entry["uses"] -> core.errors.PermissionDenied naming the allowed uses
-    # How: product=True (data for a model meant for the product) and licence != "product_ok"
-    # How:   -> core.errors.LicenceViolation (ADR-011); research runs pass product=False and
-    # How:   the licence travels on as data_licences into models.registry.register_model
-    # How: path None (real data not configured) -> NotFound with a hint to TRAJANOS_REAL_DATA
-    # Fast: dict lookups
-    # Test: TU-DATA-01, TU-DATA-02
-    raise NotImplementedError
+    entry = entry_of(name)
+    if use not in USES:
+        raise InvalidInput(f"unknown use {use!r}, expected one of {USES}")
+    if use not in entry["uses"]:
+        raise PermissionDenied(f"dataset {name} may not be used for {use}; allowed: "
+                               f"{entry['uses']}")
+    # Research runs pass product=False; the licence then travels on as data_licences (ADR-011)
+    if product and entry["licence"] != "product_ok":
+        raise LicenceViolation(f"dataset {name} is {entry['licence']}; a product model needs "
+                               f"product_ok data (ADR-011)")
+    if entry["path"] is None:
+        raise NotFound(f"dataset {name} is real data: set TRAJANOS_REAL_DATA to its secure folder")
+    return entry
 
 
 def dataset_hash(name):
     """Identity of a dataset: its manifest hash (shards) or the content hash of its file list."""
-    # How: shard datasets: trajanos.models.shards.read_manifest(path)["hash"]
-    # How: other datasets: core.hashing.merkle_root of hash_bytes per file, cached by mtimes
-    # Fast: manifest datasets need no file hashing; others hash once per process
-    # Test: TU-DATA-05
-    raise NotImplementedError
+    path = entry_of(name)["path"]
+    if path is None or not path.exists():
+        raise NotFound(f"dataset {name} has no files at {path}")
+    if (path / MANIFEST).is_file():
+        return read_manifest(path)["hash"]
+
+    # Other datasets: Merkle root over (relative path, file hash); caches and hidden files skipped
+    hashes = []
+    for file in sorted(path.rglob("*")):
+        parts = file.relative_to(path).parts
+        if not file.is_file() or any(p.startswith(".") or p == "__pycache__" for p in parts):
+            continue
+        stat = file.stat()
+        key = (str(file), stat.st_size, stat.st_mtime_ns)
+        if key not in _FILE_HASHES:
+            _FILE_HASHES[key] = hash_bytes(file)
+        hashes.append(hash_bytes(f"{'/'.join(parts)} {_FILE_HASHES[key]}".encode()))
+    return merkle_root(hashes)
 
 
 def split_of(name, ids, groups=None):
     """Split of every id: by building for synthetic data, by project (or office) for real data."""
-    # TODO DATA-02 (M1): Split manager by building, project and office
-    # How: synthetic: the manifest's "buildings" dict if the dataset exists, else
-    # How:   trajanos.models.shards.assign_split(ids) (salted hash, stable when data grows)
-    # How: real: groups = project (or office for the out-of-style analysis) of each case;
-    # How:   assign_split(groups, REAL_FRACTIONS, REAL_SALT) -> REAL_SPLITS names (dev /
-    # How:   calibration / test), so a project never spans splits; CC- and SV- cases take their
-    # How:   parent's split; intake writes the result into case.yaml "split" before freezing
-    # How: public datasets keep their official split files (comparability with publications)
-    # How: one logic for all: this module never re-implements the hash split of models/shards.py
-    # Fast: one hash per group, vectorised assignment
-    # Test: TU-DATA-03
-    raise NotImplementedError
+    entry = entry_of(name)
+
+    # Synthetic: the manifest of an existing dataset, the salted hash split for new buildings
+    if entry["group"] == "building":
+        path = entry["path"]
+        known = read_manifest(path)["buildings"] if (path / MANIFEST).is_file() else {}
+        return np.array([known.get(i, split) for i, split in zip(ids, assign_split(ids),
+                                                                 strict=True)])
+
+    # Real: hash of the project (or office) of each case, so a project never spans splits;
+    # CC- and SV- cases carry their parent's project and so take their parent's split
+    if entry["group"] == "project":
+        if groups is None or len(groups) != len(ids):
+            raise InvalidInput(f"real dataset {name} splits by project: pass one group per id")
+        return assign_split(groups, REAL_FRACTIONS, REAL_SALT)
+
+    raise InvalidInput(f"dataset {name} keeps its fixed split ({entry['group']}); no hash split")
+
+
+def load_frozen():
+    """Frozen test entries {dataset: entry} and their case sets, read once per file version."""
+    if not FROZEN_PATH.is_file():
+        return {}, {}
+    stat = FROZEN_PATH.stat()
+    key = (str(FROZEN_PATH), stat.st_mtime_ns, stat.st_size)
+    if key not in _FROZEN:
+        entries = orjson.loads(FROZEN_PATH.read_bytes())
+        _FROZEN.clear()
+        _FROZEN[key] = entries, {name: frozenset(e["cases"]) for name, e in entries.items()}
+    return _FROZEN[key]
 
 
 def freeze_test(name, case_ids, by, protocol):
     """Freeze the test cases of a dataset: write ids, dataset hash, time, person and protocol."""
-    # TODO DATA-03 (M1): Frozen-test guard (plan 15, before the main experiments)
-    # How: entry = {"cases": sorted ids, "dataset_hash": dataset_hash(name), "frozen_at": UTC,
-    # How:   "by": user, "protocol": path of the study protocol, "hash": content_hash of the rest}
-    # How: an existing entry with other content raises FrozenTestViolation (a new set needs a new
-    # How:   dataset name and protocol version, never an overwrite)
-    # How: FROZEN_PATH written atomically (temp file + os.replace), canonical JSON
-    # Test: TU-DATA-04, TU-DATA-05
-    raise NotImplementedError
+    dataset(name, "test")
+    if not case_ids or not by:
+        raise InvalidInput("freezing needs case ids and the person who freezes")
+    frozen = {"cases": sorted(set(case_ids)), "dataset_hash": dataset_hash(name),
+              "frozen_at": utc_now(), "by": by, "protocol": str(protocol)}
+    frozen["hash"] = content_hash(frozen)
+
+    # A frozen set never moves: the same set again is a no-op, another set raises
+    entries, _ = load_frozen()
+    old = entries.get(name)
+    if old is not None:
+        if any(old[k] != frozen[k] for k in ("cases", "dataset_hash", "protocol")):
+            raise FrozenTestViolation(f"the test set of {name} is frozen since {old['frozen_at']}; "
+                                      f"a new set needs a new dataset name and protocol version")
+        return old
+
+    FROZEN_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = FROZEN_PATH.with_name(FROZEN_PATH.name + ".tmp")
+    tmp.write_bytes(canonical_json({**entries, name: frozen}))
+    os.replace(tmp, FROZEN_PATH)
+    _FROZEN.clear()
+    return frozen
 
 
 def guard_use(name, case_ids, use):
     """Raise FrozenTestViolation if a frozen test case of the dataset is asked for a barred use."""
-    # How: frozen = frozenset of the dataset's frozen cases, loaded once per process (cache by
-    # How:   FROZEN_PATH mtime); nothing frozen -> return
-    # How: use in FORBIDDEN_FOR_TEST and frozen & set(case_ids) -> raise listing up to 10 ids and
-    # How:   the count; use "test" with a changed dataset_hash -> raise (the frozen set moved)
-    # How: called by loaders.py for every load, by training, calibration and KD gating scripts,
-    # How:   and mirrored in product code that reads FROZEN_PATH (office knowledge refuses them)
-    # Fast: set intersection, O(len(case_ids)); the file is read once per process
-    # Test: TU-DATA-04, TU-DATA-05
-    raise NotImplementedError
+    if use not in USES:
+        raise InvalidInput(f"unknown use {use!r}, expected one of {USES}")
+    entries, cases = load_frozen()
+    if name not in entries:
+        return
+    if use in FORBIDDEN_FOR_TEST:
+        hits = sorted(cases[name].intersection(case_ids))
+        if hits:
+            raise FrozenTestViolation(f"{len(hits)} frozen test cases of {name} asked for {use}: "
+                                      f"{hits[:10]}")
+    if use == "test" and dataset_hash(name) != entries[name]["dataset_hash"]:
+        raise FrozenTestViolation(f"dataset {name} changed since its test set was frozen "
+                                  f"({entries[name]['frozen_at']})")
