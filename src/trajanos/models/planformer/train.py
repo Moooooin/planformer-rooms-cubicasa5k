@@ -1,5 +1,6 @@
 """Train PlanFormer through RUN_STAGES of EXPERIMENT, resuming automatically; save MODEL_PATH."""
 
+import os
 import shutil
 import time
 
@@ -57,6 +58,21 @@ def split_data(stage, split, index, manifest, backbone, weights):
     return "images" if images else "eval", None, sheets, sheets, None
 
 
+def lock_run(folder):
+    """Claim the run's checkpoint folder for this process; another living trainer is refused."""
+    # PID file: a crashed trainer or one of a closed session no longer runs and is taken over
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = folder / "train.pid"
+    other = int(lock.read_text()) if lock.is_file() else os.getpid()
+    if other != os.getpid():
+        try:
+            os.kill(other, 0)  # Signal 0 only checks that the process exists
+            raise SystemExit(f"Process {other} trains this run ({folder}): stop it first")
+        except ProcessLookupError:
+            pass
+    lock.write_text(str(os.getpid()))
+
+
 def backbone_parent(backbone):
     """[[BACKBONE, sha256]] of the frozen backbone weights, registered once (BACKBONE_LICENCE)."""
     if backbone is None:
@@ -71,7 +87,9 @@ def backbone_parent(backbone):
 
 
 if __name__ == "__main__":
-    # Run folder: experiment, seed and effective settings; a finished run is never trained again
+    # One trainer per run, then the run folder: experiment, seed and effective settings; a
+    # finished run is never trained again
+    lock_run(CHECKPOINT_DIR)
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     if (RUN_DIR / "result.json").is_file():
         print(f"{RUN_NAME} is finished, see {RUN_DIR / 'result.json'}")

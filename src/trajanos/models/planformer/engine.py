@@ -47,7 +47,6 @@ from trajanos.models.planformer.config import (
     ROOM_IOU,
     SCORE_MIN,
     SELECT,
-    SHAPE_SETTINGS,
     STAGES,
     WARMUP_STEPS,
     WEIGHT_DECAY,
@@ -430,7 +429,7 @@ def save_checkpoint(path, model, optimizer, scheduler, scaler, state, ema=None):
     os.replace(tmp, path)
     sidecar = {"stage": state["stage"], "epoch": state["epoch"], "step": state["step"],
                "sha256": hash_bytes(path), "saved_at": utc_now(),
-               "shape": {k: snapshot[k] for k in SHAPE_SETTINGS}}
+               "config": snapshot}
     write_json(path.with_suffix(".json"), sidecar)
     mirror(path, sidecar)
 
@@ -503,12 +502,14 @@ def latest_checkpoint(name="last"):
             os.replace(tmp, path)
             write_json(path.with_suffix(".json"), meta)
 
-        # Resume with a changed architecture is refused, not guessed
+        # Resume with other settings is refused, not guessed: one run is one configuration
+        # (a stray process of another configuration may have written into this folder)
         current = config_snapshot()
-        changed = [k for k in SHAPE_SETTINGS if meta["shape"].get(k) != current[k]]
+        changed = sorted(k for k in current.keys() | meta["config"].keys()
+                         if meta["config"].get(k) != current.get(k))
         if changed:
-            raise InvalidInput(f"checkpoint {path} was trained with other model-shape settings "
-                               f"{changed}; move it away to start fresh")
+            raise InvalidInput(f"checkpoint {path} was trained with other settings {changed[:8]}; "
+                               f"move it away to start fresh")
         return path
     return None
 
