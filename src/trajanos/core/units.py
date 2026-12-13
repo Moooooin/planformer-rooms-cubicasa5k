@@ -1,7 +1,10 @@
 """Units and quantity kinds: convert to SI, round, format and parse German number text."""
 
+import re
 from fractions import Fraction
-from math import pi
+from math import ceil, floor, pi
+
+from trajanos.core.errors import InvalidInput
 
 # Unit -> (dimension, factor to the SI unit of that dimension)
 UNITS = {
@@ -24,53 +27,76 @@ KINDS = {
     "gross_volume": "m3", "angle": "rad", "grz": "1", "gfz": "1", "count": "1",
 }
 
-ROUNDING_MODES = ("half_up", "half_even", "down", "up")
+ROUNDING_MODES = ("half_up", "half_even", "down", "up")  # down / up: toward / away from zero
+NUMBER_DE = re.compile(r"-?(?:[0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+)(?:,[0-9]+)?")  # -1.234,5 or 11,49
+
+
+def si_factor(unit, value):
+    """Factor from the unit to SI: a Fraction for exact values, a float for everything else."""
+    if unit not in UNITS:
+        raise InvalidInput(f"Unknown unit {unit!r}, expected one of {', '.join(UNITS)}")
+    factor = UNITS[unit][1]
+    return factor if isinstance(value, Fraction) else float(factor)
 
 
 def to_si(value, unit):
     """Value in the SI unit of its dimension; exact input stays a Fraction."""
-    # TODO UNIT-01 (M0): Conversions
-    # How: factor = UNITS[unit][1]; Fraction * Fraction stays exact, floats stay float64 arrays
-    # How: an unknown unit raises InvalidInput; from_si divides by the same factor
-    # Test: TU-UNIT-01
-    raise NotImplementedError
+    return value * si_factor(unit, value)
 
 
 def from_si(value, unit):
     """Value converted from SI to the given unit."""
-    raise NotImplementedError
+    return value / si_factor(unit, value)
 
 
 def round_value(value, decimals, mode="half_up"):
     """Exact value rounded to a number of decimals, returned as a Fraction."""
-    # TODO UNIT-02 (M0): Rounding as the rules require it
-    # How: scaled = value * 10^decimals; half_up = floor(scaled + 1/2) for positive values and
-    # How: the mirrored rule for negative ones, all in Fractions (no float, no Decimal context)
-    # How: rounding happens only at the stage a calc or rule declares, never implicitly
-    # Test: TU-UNIT-02
-    raise NotImplementedError
+    # A float counts as the decimal it prints as (2.345, not the binary 2.34499...)
+    exact = Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+    scale = 10**decimals
+    scaled = abs(exact) * scale
+
+    # Magnitude rounded, sign put back -> every mode is symmetric around zero
+    if mode == "half_up":
+        digits = floor(scaled + Fraction(1, 2))
+    elif mode == "half_even":
+        digits = round(scaled)
+    elif mode == "down":
+        digits = floor(scaled)
+    elif mode == "up":
+        digits = ceil(scaled)
+    else:
+        modes = ", ".join(ROUNDING_MODES)
+        raise InvalidInput(f"Unknown rounding mode {mode!r}, expected one of {modes}")
+    return Fraction(-digits if exact < 0 else digits, scale)
 
 
 def format_de(value, decimals):
     """German text of a number: comma as decimal mark, fixed decimals."""
-    # TODO UNIT-03 (M0): German number text
-    # How: round_value first, then integer and fraction digits joined by ","
-    # How: parse_number_de is the inverse: strip spaces and thousands dots, "," -> "."
-    # Test: TU-UNIT-03
-    raise NotImplementedError
+    rounded = round_value(value, decimals)
+    whole, part = divmod(int(abs(rounded) * 10**decimals), 10**decimals)
+    sign = "-" if rounded < 0 else ""  # A value rounded to zero is Fraction(0) -> never "-0,00"
+    if decimals == 0:
+        return f"{sign}{whole}"
+    return f"{sign}{whole},{part:0{decimals}d}"
 
 
 def parse_number_de(text):
     """Fraction from German number text; raises InvalidInput on anything else."""
-    raise NotImplementedError
+    text = text.strip()
+    if not NUMBER_DE.fullmatch(text):
+        raise InvalidInput(f"Not a German number: {text!r}")
+    return Fraction(text.replace(".", "").replace(",", "."))
 
 
 def check_kind(attr, kind):
     """Raise InvalidInput unless the attr has the given kind and the unit of that kind."""
-    # TODO UNIT-04 (M0): Kind check at every binding
-    # How: attr["kind"] == kind and attr["unit"] == KINDS[kind]; the message names both kinds
-    # Test: TU-UNIT-04
-    raise NotImplementedError
+    if kind not in KINDS:
+        raise InvalidInput(f"Unknown kind {kind!r}")
+    if attr["kind"] != kind:
+        raise InvalidInput(f"Value of kind {attr['kind']!r} bound where {kind!r} is required")
+    if attr["unit"] != KINDS[kind]:
+        raise InvalidInput(f"Unit {attr['unit']!r} for kind {kind!r}, expected {KINDS[kind]!r}")
 
 
 def to_nhn(level_m, project_zero_nhn_m):
