@@ -23,10 +23,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ml = ["torch", "torch-geometric", "scipy"]
+ml = ["torch", "torchvision", "torch-geometric", "scipy"]
 geo = ["pyproj", "ezdxf", "opencv-python-headless"]
 # Note: tracker (W&B or MLflow) joins once OD-10 is decided
-train = ["trajanos[ml,geo]", "transformers", "safetensors", "scikit-learn", "pyarrow"]
+# torchmetrics and termcolor: imported by the DINOv3 hubconf.py (torch.hub, source="local")
+train = ["trajanos[ml,geo]", "transformers", "safetensors", "scikit-learn", "pyarrow",
+         "torchmetrics", "termcolor"]
 # Server processes (API and workers): web stack, database, object storage, tokens
 api = ["fastapi", "uvicorn[standard]", "psycopg[binary,pool]", "orjson", "pyjwt[crypto]",
        "boto3"]
@@ -35,6 +37,7 @@ dev = ["pytest", "hypothesis", "ruff", "import-linter", "httpx", "anyio"]
 # CPU wheels of torch for developers, CI and the CPU image; Colab keeps its own CUDA torch
 [tool.uv.sources]
 torch = [{ index = "pytorch-cpu" }]
+torchvision = [{ index = "pytorch-cpu" }]
 
 [[tool.uv.index]]
 name = "pytorch-cpu"

@@ -1,28 +1,45 @@
 """PlanFormer heads: dense maps, deformable query decoder, vector, annotation and relation heads."""
 
+import math
+
+import torch
 from torch import nn
+
+from trajanos.models.planformer.config import (
+    DENSE_CHANNELS,
+    DENSE_DIM,
+    FPN_DIMS,
+    HEATMAP_PRIOR,
+    MASK_PRIOR,
+)
 
 
 class DenseHead(nn.Module):
     """Wall and opening masks, junction and endpoint heatmaps with sub-cell offsets on P4."""
 
     def __init__(self):
-        """Two conv blocks and a 1x1 output of len(DENSE_CHANNELS) channels."""
-        # TODO PF-12 (M1): Dense head
-        # How: 2 x (Conv2d(FPN_DIMS[0], 128, 3, padding=1), GroupNorm(16, 128), GELU)
-        # How: out = Conv2d(128, len(DENSE_CHANNELS), 1)
-        # How: bias init: heatmaps -log((1 - 0.01) / 0.01) (focal prior), masks logit(0.05)
-        # How: (about 5 % wall pixels), offsets 0 (sigmoid 0.5 = cell centre)
-        # Test: TU-PF-18
+        """Two conv blocks and a 1x1 output of len(DENSE_CHANNELS) channels with prior biases."""
         super().__init__()
-        raise NotImplementedError
+        self.blocks = nn.Sequential(
+            nn.Conv2d(FPN_DIMS[0], DENSE_DIM, 3, padding=1),
+            nn.GroupNorm(16, DENSE_DIM),
+            nn.GELU(),
+            nn.Conv2d(DENSE_DIM, DENSE_DIM, 3, padding=1),
+            nn.GroupNorm(16, DENSE_DIM),
+            nn.GELU(),
+        )
+        self.out = nn.Conv2d(DENSE_DIM, len(DENSE_CHANNELS), 1)
+
+        # Output init: small weights so every pixel starts at its prior (RetinaNet / CenterNet)
+        nn.init.normal_(self.out.weight, std=0.01)
+        with torch.no_grad():
+            self.out.bias.zero_()  # Offsets: sigmoid 0.5 = cell centre
+            self.out.bias[:2] = math.log(MASK_PRIOR / (1 - MASK_PRIOR))  # logit(0.05) = -2.94
+            self.out.bias[2:4] = math.log(HEATMAP_PRIOR / (1 - HEATMAP_PRIOR))  # -4.60
 
     def forward(self, p4):
         """Logits [N, len(DENSE_CHANNELS), H / 4, W / 4]; offsets raw (sigmoid in loss, decode)."""
-        # How: return self.out(self.blocks(p4))
-        # Fast: runs on detail views only (global views have no dense targets), channels_last
-        # Test: TU-PF-18
-        raise NotImplementedError
+        return self.out(self.blocks(p4))  # Run on detail views only (global views have no targets)
 
 
 def ms_deform_attn(value, shapes, loc, weights):

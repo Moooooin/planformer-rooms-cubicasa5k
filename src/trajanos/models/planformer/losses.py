@@ -1,29 +1,72 @@
 """PlanFormer losses of plan 4.1 (LOSS_WEIGHTS); total_loss returns (loss, parts)."""
 
+import torch
+import torch.nn.functional as F
 
-def seg_loss(dense, target):
+from trajanos.models.distillation.losses import kd_loss
+from trajanos.models.planformer.config import (
+    DICE_WEIGHT,
+    FOCAL_ALPHA,
+    FOCAL_BETA,
+    LOSS_WEIGHTS,
+    OFFSET_WEIGHT,
+    STAGES,
+)
+
+# Loss term -> the output field it needs; a head that did not run skips its terms
+TERM_OUTPUT = {
+    "seg": "dense",
+    "junction": "dense",
+    "vector": "line_seg",
+    "annotation": "anno_box",
+    "topology": "rel_logit",
+    "association": "rel_logit",
+    "reproj": "line_seg",
+    "nll": "line_logvar",
+    "metric": "line_seg",
+    "kd": "p16",
+}
+
+
+def seg_loss(dense, target, valid=None):
     """L_seg = mean BCE + DICE_WEIGHT * (1 - Dice) over the wall and opening channels."""
-    # TODO PF-14 (M1): Segmentation and junction losses, total_loss
-    # How: z = dense[:, :2].float(); y = target[:, :2].float() / 255 (soft anti-aliased masks)
-    # How: bce = F.binary_cross_entropy_with_logits(z, y)
-    # How: p = sigmoid(z); dice_c = (2 sum(p y) + 1) / (sum(p) + sum(y) + 1) per view and channel
-    # How: L_seg = bce + DICE_WEIGHT * (1 - dice).mean()
-    # Fast: two reductions over [Nd, 2, S / 4, S / 4], float32 outside autocast
-    # Test: TU-PF-27
-    raise NotImplementedError
+    z = dense[:, :2].float()  # [Nd, 2, h, w] logits, float32 outside autocast
+    y = target[:, :2].float() / 255  # Soft anti-aliased masks
+    m = torch.ones_like(z[:, :1]) if valid is None else valid.float()  # [Nd, 1, h, w], 0 = ignore
+
+    bce = F.binary_cross_entropy_with_logits(z, y, weight=m, reduction="sum")
+    bce = bce / (2 * m.sum()).clamp(min=1)  # Mean over the counted pixels of both channels
+
+    # Dice per view and channel, +1 smoothing (an empty channel asks for p = 0)
+    p, y = torch.sigmoid(z) * m, y * m
+    dice = (2 * (p * y).sum(dim=(2, 3)) + 1) / (p.sum(dim=(2, 3)) + y.sum(dim=(2, 3)) + 1)
+    return bce + DICE_WEIGHT * (1 - dice.mean())
 
 
-def junction_loss(dense, target, peaks):
+def junction_loss(dense, target, peaks, valid=None):
     """L_junction = penalty-reduced focal loss of both heatmaps + OFFSET_WEIGHT * offset L1."""
-    # How: p = sigmoid(dense[:, 2:4]).clamp(1e-4, 1 - 1e-4); y = target[:, 2:4] / 255
-    # How: pos = target[:, 2:4] == 255 (exactly one cell per point, shards.HEATMAP_SIGMA rule)
-    # How: L_pos = -(1 - p)^FOCAL_ALPHA log p on pos; L_neg = -(1 - y)^FOCAL_BETA p^FOCAL_ALPHA
-    # How: log(1 - p) elsewhere; focal = (L_pos.sum() + L_neg.sum()) / max(pos.sum(), 1)
-    # How: offsets: at peak cells c = floor(peak xy), target = peak xy - c in [0, 1);
-    # How: L1(sigmoid(dense[:, 4:8]) gathered at c, target) averaged over peaks
-    # Fast: offsets gathered at the peak list only (no dense offset target map)
-    # Test: TU-PF-28
-    raise NotImplementedError
+    # Focal loss (CornerNet / CenterNet): positives are the cells of 255, exactly one per point
+    z = dense[:, 2:4].float()  # [Nd, 2, h, w] junction and endpoint logits
+    y = target[:, 2:4].float() / 255
+    pos = target[:, 2:4] == 255
+    m = 1.0 if valid is None else valid.float()  # [Nd, 1, h, w], 0 = ignore
+    p = torch.sigmoid(z)
+    l_pos = -((1 - p) ** FOCAL_ALPHA) * F.logsigmoid(z)  # logsigmoid: log p without a clamp
+    l_neg = -((1 - y) ** FOCAL_BETA) * p**FOCAL_ALPHA * F.logsigmoid(-z)  # log(1 - p)
+    focal = (torch.where(pos, l_pos, l_neg) * m).sum() / (pos * m).sum().clamp(min=1)
+
+    # Offsets at the peak cells only: peak channel c has dx at channel 4 + 2c and dy at 5 + 2c
+    h, w = dense.shape[-2:]
+    keep = peaks[..., 2] >= 0  # [Nd, P], padding rows are -1
+    cell = peaks[..., :2].floor()  # [Nd, P, 2] x, y of the cell that contains the peak
+    col = cell[..., 0].long().clamp(0, w - 1)
+    row = cell[..., 1].long().clamp(0, h - 1)
+    n = torch.arange(len(peaks), device=dense.device)[:, None, None]  # [Nd, 1, 1]
+    c = 4 + 2 * peaks[..., 2:3].long().clamp(min=0) + torch.arange(2, device=dense.device)
+    pred = torch.sigmoid(dense[n, c, row[..., None], col[..., None]].float())  # [Nd, P, 2]
+    err = (pred - (peaks[..., :2] - cell)).abs() * keep[..., None]
+    offset = err.sum() / (2 * keep.sum()).clamp(min=1)  # Mean over the x and y of all peaks
+    return focal + OFFSET_WEIGHT * offset
 
 
 def vector_loss(outputs, batch, matches):
@@ -143,11 +186,35 @@ def metric_loss(outputs, batch, matches):
 
 def total_loss(outputs, batch, matches, stage, teacher=None, weights=None):
     """(loss, parts): sum of LOSS_WEIGHTS[t] * L_t over the terms of STAGES[stage]["losses"]."""
-    # How: w = LOSS_WEIGHTS | (weights or {}); terms = STAGES[stage]["losses"] (+ "kd" if w["kd"]
-    # How: > 0); a term with weight 0 or no outputs is not computed at all
-    # How: L = sum w_t L_t with the functions above; kd: models.distillation.losses.kd_loss(
-    # How: outputs, teacher, batch, matches) (raises in product mode, ADR-011)
-    # How: parts = {t: L_t.detach()} plus "total"; logits cast to float32 before every term
-    # Fast: skipped terms cost nothing; parts stay device tensors (no .item() here)
-    # Test: TU-PF-29
-    raise NotImplementedError
+    w = LOSS_WEIGHTS | (weights or {})
+    terms = STAGES[stage]["losses"] + (("kd",) if w["kd"] > 0 else ())
+    parts = {}
+    for term in terms:
+        if w[term] == 0 or getattr(outputs, TERM_OUTPUT[term]) is None:
+            continue  # Not computed at all
+        if term == "seg":
+            parts[term] = seg_loss(outputs.dense, batch.dense)
+        elif term == "junction":
+            parts[term] = junction_loss(outputs.dense, batch.dense, batch.peaks)
+        elif term == "vector":
+            parts[term] = vector_loss(outputs, batch, matches)
+        elif term == "annotation":
+            parts[term] = annotation_loss(outputs, batch, matches)
+        elif term == "topology":
+            parts[term] = topology_loss(outputs, batch, matches)
+        elif term == "association":
+            parts[term] = association_loss(outputs, batch, matches)
+        elif term == "reproj":
+            parts[term] = reproj_loss(outputs, batch)
+        elif term == "nll":
+            parts[term] = nll_loss(outputs, batch, matches)
+        elif term == "metric":
+            parts[term] = metric_loss(outputs, batch, matches)
+        elif term == "kd":
+            parts[term] = kd_loss(outputs, teacher, batch, matches)  # Raises in product mode
+
+    # Parts stay detached device tensors: the engine syncs them every PRINT_STEPS only
+    loss = sum(w[term] * value for term, value in parts.items())
+    parts = {term: value.detach() for term, value in parts.items()}
+    parts["total"] = loss.detach()
+    return loss, parts

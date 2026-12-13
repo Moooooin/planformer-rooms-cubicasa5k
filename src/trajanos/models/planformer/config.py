@@ -17,14 +17,23 @@ QUALITY_PATH = MODEL_DIR / "planformer" / "quality.npz"  # OOD statistics (quali
 CHECKPOINT_DIR = MODEL_DIR / "planformer" / "checkpoints"  # Local disk
 MIRROR_DIR = DATA_DIR / "drive" / "runs" / "planformer"  # Checkpoint copies; skipped if missing
 
-# Backbone: loaded as the official DINOv3 README shows (torch.hub, source="local")
-BACKBONE = "dinov3_vits16"  # Note: or "dinov3_vitb16"; confirm the model id and licence on the
-# model card (OD-05) before the first run and record both in the run ledger
-DINOV3_REPO = DATA_DIR / "vendor" / "dinov3"  # Clone of the official repository
-BACKBONE_WEIGHTS = MODEL_DIR / "backbones" / f"{BACKBONE}.pth"  # Downloaded after licence accept
+# Backbone: DINOv3 loaded as the official README shows (torch.hub, source="local"); convnext_tiny
+# (torchvision, ImageNet-1k weights) trains before the DINOv3 terms are accepted; "none" = stem only
+BACKBONE = "dinov3_vits16"  # Note: or "dinov3_vitb16", "convnext_tiny", "none"; confirm the model
+# id and licence on the model card (OD-05) before the first run and record both in the run ledger
+DINOV3_REPO = DATA_DIR / "vendor" / "dinov3"  # Clone; its hubconf needs torchmetrics and termcolor
+BACKBONE_DIR = MODEL_DIR / "backbones"  # DINOv3 weights as <name>.pth (torchvision uses its cache)
+BACKBONE_WEIGHTS = BACKBONE_DIR / f"{BACKBONE}.pth"  # Downloaded after licence accept
 BACKBONE_LICENCE = "unknown"  # Until OD-05 is decided; the registry inherits it to PlanFormer
-EMBED_DIM = {"dinov3_vits16": 384, "dinov3_vitb16": 768}
-BACKBONE_LAYERS = (2, 5, 8, 11)  # Blocks whose outputs are fused (both variants have 12 blocks)
+# Note: convnext_tiny code and weights are BSD-3 (torchvision), trained on ImageNet-1k (OD-05)
+# Per branch: channels of every tapped map and the blocks whose outputs are fused, all at stride
+# PATCH (convnext_tiny: blocks of its 9-block stage 3 at stride 16; stage 4 is not run)
+EMBED_DIM = {"dinov3_vits16": 384, "dinov3_vitb16": 768, "convnext_tiny": 384, "none": 0}
+BACKBONE_TAPS = {
+    "dinov3_vits16": (2, 5, 8, 11), "dinov3_vitb16": (2, 5, 8, 11), "convnext_tiny": (2, 4, 6, 8),
+    "none": (),
+}
+BACKBONE_LAYERS = BACKBONE_TAPS[BACKBONE]  # Fused blocks of BACKBONE (feature cache layout)
 PATCH = 16
 PIXEL_MEAN = (0.485, 0.456, 0.406)  # Note: normalisation of the web-image weights; check the card
 PIXEL_STD = (0.229, 0.224, 0.225)
@@ -56,6 +65,9 @@ CACHE_MAX_GB = 120  # Refuse to start above this or above 80 % of the free local
 # Fusion and decoder
 FPN_DIMS = (128, 256, 256, 256)  # Strides 4, 8, 16, 32 (stride 4 kept thin: memory at 256 x 256)
 STEM_DIMS = (32, 64, 128)  # High-resolution CNN stem at strides 2, 4, 8
+DENSE_DIM = 128  # Hidden channels of the dense head on P4
+MASK_PRIOR = 0.05  # Initial wall / opening probability (about 5 % wall pixels)
+HEATMAP_PRIOR = 0.01  # Initial junction / endpoint probability (focal-loss prior)
 D_MODEL = 256
 DEC_LAYERS = 6  # Plan 4: 4-6 decoder layers
 DEC_HEADS = 8

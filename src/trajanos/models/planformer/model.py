@@ -2,7 +2,19 @@
 
 from collections import namedtuple
 
+import torch
 from torch import nn
+
+from trajanos.models.config import DEVICE
+from trajanos.models.planformer.backbone import Backbone, CNNStem, Fusion
+from trajanos.models.planformer.config import (
+    BACKBONE,
+    BACKBONE_TAPS,
+    COMPILE,
+    EMBED_DIM,
+    UNFREEZE_BLOCKS,
+)
+from trajanos.models.planformer.heads import AnnotationHead, DenseHead, RelationHead, VectorHead
 
 # Trainable parts by attribute name; config.STAGES names them in "train"
 PARTS = ("backbone_top", "stem", "fusion", "dense", "vector", "annotation", "relation")
@@ -26,37 +38,65 @@ Outputs = namedtuple(
 class PlanFormer(nn.Module):
     """Backbone, stem, fusion and the heads; one forward pass over global and detail views."""
 
-    def __init__(self, heads, vit=None):
-        """Parts for the given heads ("dense", "vector", "annotation", "relation")."""
-        # TODO PF-13 (M1): Model assembly and forward pass
-        # How: self.backbone = backbone.Backbone(vit); self.backbone_top is a view on
-        # How: backbone.vit.blocks[-UNFREEZE_BLOCKS:] + norm (for set_trainable, no extra weights)
-        # How: self.stem = CNNStem(); self.fusion = Fusion(EMBED_DIM[BACKBONE])
-        # How: heads.DenseHead / VectorHead / AnnotationHead / RelationHead for the named heads
-        # How: (M1 builds only "dense"; later stages load M1 weights with strict=False)
-        # Test: TU-PF-22
+    def __init__(self, heads, vit=None, backbone=BACKBONE, pretrained=True):
+        """Parts for the given heads ("dense", "vector", "annotation", "relation") and backbone."""
         super().__init__()
-        raise NotImplementedError
+        self.backbone = Backbone(vit, backbone, pretrained) if backbone != "none" else None
+        self.stem = CNNStem()
+        self.fusion = Fusion(EMBED_DIM[backbone] * len(BACKBONE_TAPS[backbone]))
+        self.dense = DenseHead() if "dense" in heads else None
+        self.vector = VectorHead() if "vector" in heads else None
+        self.annotation = AnnotationHead() if "annotation" in heads else None
+        self.relation = RelationHead() if "relation" in heads else None
+
+    @property
+    def backbone_top(self):
+        """Last UNFREEZE_BLOCKS blocks and final norm of the backbone (a view, no own weights)."""
+        if self.backbone is None:
+            return None
+        vit = self.backbone.vit
+        return nn.ModuleList([*vit.blocks[-UNFREEZE_BLOCKS:], vit.norm])
 
     def forward(self, x, view, box, rot, sheet, scale, features=None):
         """Outputs of a view batch x [N, 1, S, S] float in [0, 1] (channels_last)."""
-        # How: maps, token = self.backbone(x) unless features (cached float16 maps) are given:
-        # How: then maps = list(features.unbind(1)) cast to the autocast dtype, token = mean of the
-        # How: last map over space (the cache stores no class token)
-        # How: stem = self.stem(x); pyramid = self.fusion(maps, stem, view, box, rot, sheet, scale)
-        # How: dense on detail rows (pyramid[0][view == 1]); vector / annotation on their rows;
-        # How: relation on the last-layer embeddings and detached geometry
-        # How: return Outputs(...) with None for heads not built
-        # Fast: one backbone call for all views of the batch; heads see only their rows
-        # Test: TU-PF-22
-        raise NotImplementedError
+        detail = torch.nonzero(view == 1).squeeze(dim=1)  # One host sync, before work is queued
+
+        # Backbone maps: cached float16 features (no class token stored) or one live call
+        if features is not None:
+            amp = torch.is_autocast_enabled(x.device.type)
+            dtype = torch.get_autocast_dtype(x.device.type) if amp else x.dtype
+            maps = list(features.to(dtype).unbind(dim=1))  # [N, layers, C, h, w] -> layer maps
+            token = maps[-1].mean(dim=(2, 3))
+        elif self.backbone is not None:
+            maps, token = self.backbone(x)
+        else:
+            maps, token = [], None
+
+        pyramid = self.fusion(maps, self.stem(x), view, box, rot, sheet, scale)
+        out = {"token": token, "p16": pyramid[2]}
+        if self.dense is not None:
+            out["dense"] = self.dense(pyramid[0][detail])  # [Nd, 8, S / 4, S / 4]
+        if self.vector is not None:
+            out.update(self.vector(pyramid, view))
+        if self.annotation is not None:
+            out.update(self.annotation(pyramid, view))
+        if self.relation is not None:  # Last-layer embeddings, detached geometry
+            geometry = out["line_seg"][-1].detach(), out["anno_box"][-1].detach()
+            out["rel_logit"] = self.relation(out["line_embed"], out["anno_embed"], *geometry)
+        return Outputs(**{field: out.get(field) for field in Outputs._fields})
 
 
-def build_model(heads=("dense", "vector", "annotation", "relation"), vit=None):
+def build_model(
+    heads=("dense", "vector", "annotation", "relation"),
+    vit=None,
+    backbone=BACKBONE,
+    pretrained=True,
+):
     """PlanFormer on DEVICE in channels_last memory format, optionally torch.compile'd."""
-    # How: model = PlanFormer(heads, vit).to(DEVICE, memory_format=torch.channels_last)
-    # How: COMPILE: model.backbone = torch.compile(model.backbone); same for stem (dynamic=False,
-    # How: shapes are fixed by IMAGE_SIZE)
-    # Fast: channels_last suits the conv parts and tensor cores under autocast
-    # Test: TU-PF-22
-    raise NotImplementedError
+    model = PlanFormer(heads, vit, backbone, pretrained)
+    model = model.to(DEVICE, memory_format=torch.channels_last)  # Conv parts, tensor cores
+    if COMPILE:  # In place: state_dict keys stay unchanged; shapes are fixed by IMAGE_SIZE
+        if model.backbone is not None:
+            model.backbone.compile(dynamic=False)
+        model.stem.compile(dynamic=False)
+    return model

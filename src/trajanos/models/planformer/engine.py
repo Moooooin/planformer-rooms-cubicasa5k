@@ -1,5 +1,10 @@
 """Training epoch, evaluation, shared decode and atomic checkpoints for train, infer and tests."""
 
+import torch
+import torch.nn.functional as F
+
+from trajanos.models.planformer.config import MAX_PEAKS, NMS_KERNEL, PEAK_MIN
+
 _MIRROR = {"thread": None}  # The running Drive copy (threading.Thread), at most one at a time
 
 
@@ -111,16 +116,24 @@ def load_checkpoint(path, model, optimizer, scheduler, scaler):
 
 def decode_dense(dense, k=None):
     """Masks [N, 2, h, w] and peaks per view (xy in cells [N, k, 2], score, channel) on the GPU."""
-    # TODO PF-17 (M1): Shared dense decode with peak picking by max-pool
-    # How: masks = sigmoid(dense[:, :2]); hm = sigmoid(dense[:, 2:4])
-    # How: keep = (hm == F.max_pool2d(hm, NMS_KERNEL, 1, NMS_KERNEL // 2)) & (hm > PEAK_MIN)
-    # How: scores = torch.where(keep, hm, 0).flatten(1) -> topk(k or MAX_PEAKS) per view
-    # How: cell = index -> (x, y); xy = cell + sigmoid(offset channels) gathered at the cell
-    # How: padding entries get score 0; callers drop them by score > PEAK_MIN
-    # How: works on view batches and on the stitched sheet canvas alike (infer.py)
-    # Fast: max-pool NMS and topk on the device, no host loop over pixels or peaks
-    # Test: TU-PF-40
-    raise NotImplementedError
+    dense = dense.float()
+    masks = torch.sigmoid(dense[:, :2])
+    hm = torch.sigmoid(dense[:, 2:4])  # [N, 2, h, w] junction and endpoint heatmaps
+
+    # Peaks: local maxima of the max-pool window above PEAK_MIN, top k per view (padding score 0)
+    keep = (hm == F.max_pool2d(hm, NMS_KERNEL, 1, NMS_KERNEL // 2)) & (hm > PEAK_MIN)
+    scores = torch.where(keep, hm, 0).flatten(1)  # [N, 2 h w]
+    score, index = scores.topk(min(k or MAX_PEAKS, scores.shape[1]), dim=1)  # [N, k]
+
+    # Cell of each peak + its sub-cell offset (channel c: dx at 4 + 2c, dy at 5 + 2c)
+    h, w = hm.shape[-2:]
+    channel, cell = index // (h * w), index % (h * w)
+    row, col = cell // w, cell % w
+    n = torch.arange(len(dense), device=dense.device)[:, None, None]  # [N, 1, 1]
+    c = 4 + 2 * channel[..., None] + torch.arange(2, device=dense.device)  # [N, k, 2]
+    offset = torch.sigmoid(dense[n, c, row[..., None], col[..., None]])  # [N, k, 2] dx, dy
+    xy = torch.stack([col, row], dim=-1) + offset  # Cell (x, y) covers [x, x + 1) x [y, y + 1)
+    return masks, xy, score, channel
 
 
 def decode(outputs, batch):
