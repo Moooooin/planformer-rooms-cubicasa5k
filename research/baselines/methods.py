@@ -3,7 +3,11 @@
 from collections import namedtuple
 from functools import partial
 
+import numpy as np
+import torch
+
 from research.baselines import adjustment, llm_agent, matching, raster2seq
+from trajanos.core.errors import InvalidInput
 from trajanos.engines.decision.acquire import POLICIES
 
 STUDIES = ("A", "B", "D", "E")
@@ -37,12 +41,21 @@ Method = namedtuple("Method", "study fn licence")
 
 def make_prediction(**fields):
     """Prediction dict with every PREDICTION_KEYS entry, unknown keys rejected."""
-    # TODO BASE-01 (M0): Case and prediction records shared by all methods and the runner
-    # How: unknown keys -> core.errors.InvalidInput; missing keys -> None; abstain -> False
-    # How: notes default []; arrays are kept as given (numpy or torch -> numpy float64)
-    # Fast: plain dict, no copies of arrays already in numpy float64
-    # Test: TU-BASE-01
-    raise NotImplementedError
+    unknown = sorted(set(fields) - set(PREDICTION_KEYS))
+    if unknown:
+        raise InvalidInput(f"unknown prediction keys {unknown}, expected {PREDICTION_KEYS}")
+    prediction = {key: fields.get(key) for key in PREDICTION_KEYS}
+    prediction["abstain"] = fields.get("abstain", False)
+    prediction["notes"] = fields.get("notes", [])
+
+    # Tensors -> numpy; float arrays -> float64 (no copy if already); index and mask arrays kept
+    for key, value in prediction.items():
+        if isinstance(value, torch.Tensor):
+            value = value.detach().cpu().numpy()
+        if isinstance(value, np.ndarray) and value.dtype.kind == "f":
+            value = value.astype(np.float64, copy=False)
+        prediction[key] = value
+    return prediction
 
 
 def trajanos_fixed(case, settings):
