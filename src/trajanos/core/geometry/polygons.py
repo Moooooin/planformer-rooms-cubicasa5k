@@ -2,6 +2,9 @@
 
 from collections import namedtuple
 
+import numpy as np
+import shapely
+
 # Polygons with holes as a ragged array (numpy)
 # xy [V, 2] float64, or [..., V, 2] with leading sample dims sharing one topology
 # offsets [P + 1] int: ring p is xy[..., offsets[p]:offsets[p + 1], :], open (first vertex not
@@ -15,74 +18,161 @@ AREA_EPS_M2 = 1e-10  # Rings with |area| below this are reported as degenerate
 VALIDITY_CODES = ("bad_offsets", "too_few_vertices", "non_finite", "duplicate_vertex",
                   "bad_parent", "degenerate", "self_intersection", "hole_outside",
                   "holes_overlap", "invalid_other")
+# GEOS is_valid_reason text (before the location) -> validity code, anything else invalid_other
+GEOS_CODES = {"Self-intersection": "self_intersection",
+              "Ring Self-intersection": "self_intersection",
+              "Hole lies outside shell": "hole_outside",
+              "Interior is disconnected": "holes_overlap",
+              "Holes are nested": "holes_overlap",
+              "Too few distinct points in geometry component": "too_few_vertices"}
 
 
 def ring_index(offsets):
     """Per vertex: ring index, next and previous vertex in the same ring, each [V]."""
-    # TODO GEOM-03 (M0): Topology helpers computed once per offsets array
-    # How: ring = np.repeat(np.arange(P), np.diff(offsets))
-    # How: nxt = np.arange(V) + 1; nxt[offsets[1:] - 1] = offsets[:-1]
-    # How: prv = np.arange(V) - 1; prv[offsets[:-1]] = offsets[1:] - 1
-    # How: ring_polygon_matrix below belongs to the same task
-    # Fast: three integer arrays, reused by every function of a topology (callers keep them)
-    # Test: TU-GEOM-03
-    raise NotImplementedError
+    # Computed once per topology: callers keep the three arrays and pass them on
+    n_vertices = offsets[-1]
+    ring = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
+    nxt = np.arange(n_vertices) + 1
+    nxt[offsets[1:] - 1] = offsets[:-1]
+    prv = np.arange(n_vertices) - 1
+    prv[offsets[:-1]] = offsets[1:] - 1
+    return ring, nxt, prv
 
 
 def ring_polygon_matrix(parent):
     """Matrix M [P, Q] with +1 for the outer ring of polygon q and -1 for each of its holes."""
-    # How: outer = np.flatnonzero(parent < 0); col[outer] = arange(Q); owner = where(parent < 0,
-    # How: arange(P), parent); M[arange(P), col[owner]] = where(parent < 0, 1.0, -1.0)
-    # How: polygon areas = |ring areas| @ M; points inside polygons = ring parity @ M
-    # Fast: dense [P, Q] float64 is small (hundreds of rings); one matmul handles leading dims
-    raise NotImplementedError
+    # Dense is fine (hundreds of rings): polygon areas = |ring areas| @ M, inside = parity @ M
+    n_rings = len(parent)
+    outer = parent < 0
+    polygon = np.cumsum(outer) - 1  # [P] polygon of each outer ring
+    owner = np.where(outer, np.arange(n_rings), parent)
+    m = np.zeros((n_rings, outer.sum()))
+    m[np.arange(n_rings), polygon[owner]] = np.where(outer, 1.0, -1.0)
+    return m
 
 
 def to_shapely(polygons):
     """Array [..., Q] of shapely Polygons, built without a Python loop."""
-    # TODO GEOM-04 (M0): Vectorised conversion to and from shapely 2
-    # How: order rings so each outer ring is followed by its holes (np.lexsort((is_hole, owner)))
-    # How: close rings with one gather index (ring vertices + its first vertex) -> coords
-    # How: shapely.from_ragged_array(shapely.GeometryType.POLYGON, coords, (ring_offsets,
-    # How: polygon_offsets)); leading dims are flattened and the offsets shifted per sample
-    # Fast: one from_ragged_array call for all samples and polygons
-    # Test: TU-GEOM-04
-    raise NotImplementedError
+    xy, offsets, parent = polygons
+    n_rings = len(parent)
+    lead = xy.shape[:-2]
+
+    # Ring order: each outer ring followed by its holes
+    is_hole = parent >= 0
+    order = np.lexsort((is_hole, np.where(is_hole, parent, np.arange(n_rings))))  # [P]
+    starts, counts = offsets[:-1][order], np.diff(offsets)[order]
+
+    # Closed rings by one gather (ring vertices + its first vertex)
+    closed = np.append(0, np.cumsum(counts + 1))  # [P + 1] ring offsets into one sample
+    ring = np.repeat(np.arange(n_rings), counts + 1)  # [V + P]
+    idx = starts[ring] + (np.arange(closed[-1]) - closed[ring]) % counts[ring]
+    coords = xy[..., idx, :].reshape(-1, 2)
+
+    # Offsets of all samples: sample s starts s * (V + P) vertices and s * P rings later
+    polygon_starts = np.append(np.flatnonzero(~is_hole[order]), n_rings)  # [Q + 1]
+    s = np.arange(int(np.prod(lead)))[:, None]
+    ring_offsets = np.append(0, (closed[1:] + s * closed[-1]).ravel())
+    polygon_offsets = np.append(0, (polygon_starts[1:] + s * n_rings).ravel())
+
+    geoms = shapely.from_ragged_array(shapely.GeometryType.POLYGON, coords,
+                                      (ring_offsets, polygon_offsets))
+    return geoms.reshape(*lead, len(polygon_starts) - 1)
 
 
 def from_shapely(geoms):
     """Polygons and owner [Q'] (index of the input geometry) from an array of shapely geometries."""
-    # How: keep polygonal parts: shapely.get_parts on collections, filter by shapely.get_type_id
-    # How: in (3, 6); shapely.to_ragged_array -> coords and (ring, polygon[, multi]) offsets
-    # How: drop each ring's closing vertex; first ring of each polygon is outer, the rest get
-    # How: parent = index of that outer ring; empty input gives zero rings
-    # Fast: one to_ragged_array call, index arithmetic only
-    raise NotImplementedError
+    # Polygonal parts: collection -> its parts -> polygons of each multi polygon, empties dropped
+    parts, owner = shapely.get_parts(np.ravel(geoms), return_index=True)
+    polygonal = np.isin(shapely.get_type_id(parts), (3, 6))
+    parts, index = shapely.get_parts(parts[polygonal], return_index=True)
+    owner = owner[polygonal][index]
+    filled = ~shapely.is_empty(parts)
+    parts, owner = parts[filled], owner[filled]
+    if len(parts) == 0:
+        return Polygons(np.zeros((0, 2)), np.zeros(1, int), np.zeros(0, int)), owner
+
+    # One ragged array; each ring loses its closing vertex
+    _, coords, (ring_offsets, polygon_offsets) = shapely.to_ragged_array(parts, include_z=False)
+    xy = np.delete(coords, ring_offsets[1:] - 1, axis=0)
+    offsets = ring_offsets - np.arange(len(ring_offsets))
+
+    # First ring of each polygon is its outer ring, the others are its holes
+    first = polygon_offsets[:-1]  # [Q']
+    parent = np.repeat(first, np.diff(polygon_offsets))  # [P]
+    parent[first] = -1
+    return Polygons(xy, offsets, parent), owner
+
+
+def as_problems(code, message, bad=None, batched=False):
+    """Problem records: one per True in bad [S, P] (sample, ring), or one for the whole input."""
+    if bad is None:
+        return [{"code": code, "ring": None, "sample": None, "message": message}]
+    return [{"code": code, "ring": int(r), "sample": int(s) if batched else None,
+             "message": message} for s, r in np.argwhere(bad)]
 
 
 def validate(polygons):
     """List of problems {"code", "ring", "sample", "message"}; empty if the polygons are valid."""
-    # TODO GEOM-05 (M0): Validity at every boundary where polygons enter
-    # How: numpy first: offsets increasing from 0 to V, >= 3 vertices per ring, finite xy,
-    # How: no vertex equal to its successor (ring_index nxt), parent -1 or an outer ring index
-    # How: |areas| > AREA_EPS_M2 per ring
-    # How: then shapely.is_valid_reason(to_shapely(polygons)) mapped to VALIDITY_CODES
-    # How: ("Self-intersection" -> self_intersection, "Hole lies outside shell" -> hole_outside,
-    # How: "Interior is disconnected" / "Nested holes" -> holes_overlap)
-    # How: leading dims are flattened; "sample" is the flat sample index, or None for [V, 2]
-    # Fast: vectorised checks and one is_valid_reason call; no loop over rings or samples
-    # Test: TU-GEOM-05
-    raise NotImplementedError
+    xy = np.asarray(polygons.xy, dtype=np.float64)
+    offsets, parent = np.asarray(polygons.offsets), np.asarray(polygons.parent)
+
+    # Layout: xy [..., V, 2], integer offsets rising from 0 to V, one integer parent per ring
+    if xy.ndim < 2 or xy.shape[-1] != 2:
+        return as_problems("invalid_other", f"xy has shape {xy.shape}, expected [..., V, 2]")
+    if (offsets.ndim != 1 or len(offsets) == 0 or offsets.dtype.kind not in "iu"
+            or offsets[0] != 0 or offsets[-1] != xy.shape[-2] or np.any(np.diff(offsets) < 0)):
+        return as_problems("bad_offsets", f"offsets must rise from 0 to V = {xy.shape[-2]}")
+    n_rings = len(offsets) - 1
+    if parent.shape != (n_rings,) or parent.dtype.kind not in "iu":
+        return as_problems("bad_parent", f"parent must hold one integer per ring ({n_rings})")
+
+    # Rings, shared by all samples: at least 3 vertices, parent -1 or an outer ring
+    owner = np.clip(parent, 0, max(n_rings - 1, 0))
+    bad_parent = (parent < -1) | (parent >= n_rings) | ((parent >= 0) & (parent[owner] >= 0))
+    problems = as_problems("too_few_vertices", "fewer than 3 vertices", np.diff(offsets)[None] < 3)
+    problems += as_problems("bad_parent", "parent is not -1 or an outer ring", bad_parent[None])
+    if problems:
+        return problems  # The checks below need a sound ring layout
+
+    # Per sample and ring: finite coordinates, no vertex equal to its successor
+    batched = xy.ndim > 2
+    xy = xy.reshape(int(np.prod(xy.shape[:-2])), *xy.shape[-2:])  # [S, V, 2]
+    _, nxt, _ = ring_index(offsets)
+    starts = offsets[:-1]
+    non_finite = np.logical_or.reduceat(~np.isfinite(xy).all(axis=-1), starts, axis=-1)  # [S, P]
+    repeated = np.logical_or.reduceat((xy == xy[:, nxt]).all(axis=-1), starts, axis=-1)  # [S, P]
+    problems += as_problems("non_finite", "non-finite coordinate", non_finite, batched)
+    problems += as_problems("duplicate_vertex", "vertex equals its successor", repeated, batched)
+
+    # Ring areas of the finite samples, every ring as its own polygon (nan rings cannot be built)
+    finite = np.flatnonzero(~non_finite.any(axis=-1))  # [S']
+    degenerate = np.zeros_like(non_finite)
+    rings_alone = Polygons(xy[finite], offsets, np.full(n_rings, -1))
+    degenerate[finite] = shapely.area(to_shapely(rings_alone)) <= AREA_EPS_M2
+    problems += as_problems("degenerate", f"|area| <= {AREA_EPS_M2:g} m2", degenerate, batched)
+
+    # GEOS validity of the polygons of the finite samples, reported at their outer ring
+    reasons = shapely.is_valid_reason(to_shapely(Polygons(xy[finite], offsets, parent)))  # [S', Q]
+    outer = np.flatnonzero(parent < 0)
+    for s, q in np.argwhere(reasons != "Valid Geometry"):
+        reason = reasons[s, q]
+        problems.append({"code": GEOS_CODES.get(reason.split("[")[0], "invalid_other"),
+                         "ring": int(outer[q]), "sample": int(finite[s]) if batched else None,
+                         "message": reason})
+    return problems
 
 
 def orient_rings(polygons):
     """Same polygons with outer rings counter-clockwise and holes clockwise."""
-    # How: sign of areas(xy[nominal], offsets); flip where sign disagrees with the ring role
-    # How: one permutation idx[v] = start + end - 1 - v for vertices of flipped rings, applied
-    # How: as xy[..., idx, :]
-    # Fast: one gather for all rings and samples
-    # Test: TU-GEOM-05
-    raise NotImplementedError
+    xy, offsets, parent = polygons
+    ring, _, _ = ring_index(offsets)
+    nominal = xy[(0,) * (xy.ndim - 2)]  # [V, 2] first sample decides for all (one topology)
+    flip = shapely.is_ccw(shapely.linearrings(nominal, indices=ring)) == (parent >= 0)  # [P]
+
+    # Flipped rings reversed in place: vertex v -> start + end - 1 - v
+    v = np.arange(len(ring))
+    idx = np.where(flip[ring], (offsets[:-1] + offsets[1:] - 1)[ring] - v, v)
+    return Polygons(xy[..., idx, :], offsets, parent)
 
 
 def areas(xy, offsets):

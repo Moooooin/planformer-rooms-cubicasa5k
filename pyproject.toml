@@ -19,11 +19,12 @@ dependencies = [
     "orjson",  # Canonical JSON, hashing, API responses
     "jsonschema",  # Action and query schemas (core.runtime.tools)
     "pyyaml",  # Rule packs (yaml.safe_load)
+    "shapely",  # Polygon validity and conversion in core.geometry (vectorised GEOS)
 ]
 
 [project.optional-dependencies]
 ml = ["torch", "torch-geometric", "scipy"]
-geo = ["shapely", "pyproj", "ezdxf", "opencv-python-headless"]
+geo = ["pyproj", "ezdxf", "opencv-python-headless"]
 # Note: tracker (W&B or MLflow) joins once OD-10 is decided
 train = ["trajanos[ml,geo]", "transformers", "safetensors", "scikit-learn", "pyarrow"]
 # Server processes (API and workers): web stack, database, object storage, tokens

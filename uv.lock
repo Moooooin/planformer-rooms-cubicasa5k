@@ -2692,7 +2692,6 @@ source = { registry = "https://download.pytorch.org/whl/cpu" }
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'darwin'",
-    "platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
 ]
 dependencies = [
     { name = "filelock" },
@@ -2719,6 +2718,7 @@ resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin'",
     "python_full_version < '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'darwin'",
     "platform_python_implementation == 'PyPy' and sys_platform != 'darwin'",
+    "platform_python_implementation == 'PyPy' and sys_platform == 'darwin'",
 ]
 dependencies = [
     { name = "filelock" },
@@ -2791,6 +2791,7 @@ dependencies = [
     { name = "numpy" },
     { name = "orjson" },
     { name = "pyyaml" },
+    { name = "shapely" },
 ]
 
 [package.optional-dependencies]
@@ -2814,12 +2815,11 @@ geo = [
     { name = "ezdxf" },
     { name = "opencv-python-headless" },
     { name = "pyproj" },
-    { name = "shapely" },
 ]
 ml = [
     { name = "scipy" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
     { name = "torch-geometric" },
 ]
 train = [
@@ -2830,9 +2830,8 @@ train = [
     { name = "safetensors" },
     { name = "scikit-learn" },
     { name = "scipy" },
-    { name = "shapely" },
-    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
-    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+    { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_python_implementation != 'PyPy' and sys_platform == 'darwin'" },
+    { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "platform_python_implementation == 'PyPy' or sys_platform != 'darwin'" },
     { name = "torch-geometric" },
     { name = "transformers" },
 ]
@@ -2865,8 +2864,7 @@ requires-dist = [
     { name = "scikit-learn", marker = "extra == 'train'" },
     { name = "scipy", marker = "extra == 'ml'" },
     { name = "scipy", marker = "extra == 'train'" },
-    { name = "shapely", marker = "extra == 'geo'" },
-    { name = "shapely", marker = "extra == 'train'" },
+    { name = "shapely" },
     { name = "torch", marker = "extra == 'ml'", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch", marker = "extra == 'train'", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch-geometric", marker = "extra == 'ml'" },
