@@ -71,7 +71,7 @@ MATCH_GROUPS = {"vector": ("poly", "line"), "annotation": ("anno",), "topology":
 GROUP_OUTPUT = {"poly": "poly_xy", "line": "line_seg", "anno": "anno_box"}
 NO_DECAY = ("embed", "query", "token")  # Parameter names without weight decay (besides 1-D)
 
-_MIRROR = {"thread": None, "pending": {}, "lock": threading.Lock()}  # Drive copy: one thread,
+_MIRROR = {"thread": None, "pending": {}, "lock": threading.Lock(), "error": None}
 # pending {file name: (open file of that version, sidecar)}, newest version per name
 
 
@@ -472,8 +472,11 @@ def save_checkpoint(path, model, optimizer, scheduler, scaler, state, ema=None):
 def mirror(path, sidecar):
     """Queue a copy of a checkpoint to MIRROR_DIR on Drive; one thread copies, never blocking."""
     if not DRIVE_DIR.exists():
+        if DRIVE_DIR.is_symlink():
+            raise InvalidInput("checkpoint Drive mount is unavailable; reconnect before resuming")
         return
     with _MIRROR["lock"]:
+        check_mirror()
         old = _MIRROR["pending"].pop(path.name, None)
         if old is not None:
             old[0].close()
@@ -486,27 +489,46 @@ def mirror(path, sidecar):
 
 def run_mirror():
     """Copy queued checkpoints and their sidecars to MIRROR_DIR (temp name + os.replace)."""
-    MIRROR_DIR.mkdir(parents=True, exist_ok=True)
-    while True:
+    try:
+        MIRROR_DIR.mkdir(parents=True, exist_ok=True)
+        while True:
+            with _MIRROR["lock"]:
+                if not _MIRROR["pending"]:
+                    _MIRROR["thread"] = None
+                    return
+                name, (src, sidecar) = _MIRROR["pending"].popitem()
+            dst = MIRROR_DIR / name
+            tmp = dst.with_name(name + ".tmp")
+            with src, open(tmp, "wb") as out:
+                shutil.copyfileobj(src, out, 16 << 20)
+            if hash_bytes(tmp) != sidecar["sha256"]:
+                raise InvalidInput(f"checkpoint copy failed verification: {name}")
+            os.replace(tmp, dst)
+            write_json(dst.with_suffix(".json"), sidecar)
+    except Exception as error:
         with _MIRROR["lock"]:
-            if not _MIRROR["pending"]:
-                _MIRROR["thread"] = None
-                return
-            name, (src, sidecar) = _MIRROR["pending"].popitem()
-        dst = MIRROR_DIR / name
-        tmp = dst.with_name(name + ".tmp")
-        with src, open(tmp, "wb") as out:
-            shutil.copyfileobj(src, out, 16 << 20)
-        os.replace(tmp, dst)
-        write_json(dst.with_suffix(".json"), sidecar)  # Sidecar last: it vouches for the copy
+            _MIRROR["error"] = error
+            for source, _ in _MIRROR["pending"].values():
+                source.close()
+            _MIRROR["pending"].clear()
+            _MIRROR["thread"] = None
+
+
+def check_mirror():
+    """Propagate a background failure to the trainer; caller holds the mirror lock."""
+    if _MIRROR["error"] is not None:
+        raise InvalidInput("checkpoint mirror failed; check Drive and resume from the local "
+                           "checkpoint in a new training process") from _MIRROR["error"]
 
 
 def wait_mirror():
     """Block until the Drive copies have finished (before a session may close)."""
     while True:
-        thread = _MIRROR["thread"]
-        if thread is None or not thread.is_alive():
-            return
+        with _MIRROR["lock"]:
+            check_mirror()
+            thread = _MIRROR["thread"]
+            if thread is None:
+                return
         thread.join()
 
 
@@ -514,10 +536,20 @@ def latest_checkpoint(name="last"):
     """Path of the newest checkpoint name (local or mirror), copied to local disk, or None."""
     # Newest by (stage order, step); valid = the sidecar's sha256 matches; local wins a tie
     found = []
+    present = False
     for rank, folder in enumerate((MIRROR_DIR, CHECKPOINT_DIR)):
         sidecar = folder / f"{name}.json"
+        present |= sidecar.is_file() or (folder / f"{name}.pt").is_file()
         if sidecar.is_file() and (folder / f"{name}.pt").is_file():
-            meta = orjson.loads(sidecar.read_bytes())
+            try:
+                meta = orjson.loads(sidecar.read_bytes())
+            except orjson.JSONDecodeError:
+                continue
+            if (not isinstance(meta, dict) or meta.get("stage") not in tuple(STAGES)
+                    or not isinstance(meta.get("step"), int)
+                    or not isinstance(meta.get("config"), dict)
+                    or not isinstance(meta.get("sha256"), str)):
+                continue
             found.append(((list(STAGES).index(meta["stage"]), meta["step"], rank), folder, meta))
 
     path = CHECKPOINT_DIR / f"{name}.pt"
@@ -534,8 +566,6 @@ def latest_checkpoint(name="last"):
                 print(f"Mirror checkpoint {folder / name}.pt does not match its sidecar, skipped")
                 tmp.unlink()
                 continue
-            os.replace(tmp, path)
-            write_json(path.with_suffix(".json"), meta)
 
         # Resume with other settings is refused, not guessed: one run is one configuration
         # (a stray process of another configuration may have written into this folder)
@@ -545,7 +575,12 @@ def latest_checkpoint(name="last"):
         if changed:
             raise InvalidInput(f"checkpoint {path} was trained with other settings {changed[:8]}; "
                                f"move it away to start fresh")
+        if folder != CHECKPOINT_DIR:
+            os.replace(tmp, path)
+            write_json(path.with_suffix(".json"), meta)
         return path
+    if present:
+        raise InvalidInput(f"no verified {name} checkpoint; restore a valid copy before resuming")
     return None
 
 

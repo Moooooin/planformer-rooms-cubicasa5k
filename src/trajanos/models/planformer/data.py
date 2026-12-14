@@ -112,6 +112,16 @@ _FILES = {}  # (pid, path, kind) -> file descriptor or feature memmap, opened la
 _REPORTED = set()  # (pid, what) of target caps already reported by this process
 
 
+def verify_index(index, manifest, split):
+    """Require the indexed sheets to cover exactly the buildings assigned to this split."""
+    expected = {key for key, group in manifest["buildings"].items() if group == split}
+    count = sum(entry["sheets"] for _, entry in shards.listed_files(manifest, (split,)))
+    observed = set(shards.key_buildings(index.keys))
+    if observed != expected or len(index.keys) != count or len(set(index.keys)) != count:
+        raise InvalidInput(f"{split} index has duplicate sheets or differs from the manifest")
+    return observed
+
+
 def index_split(dataset_dir, split):
     """SheetIndex of one split, read from the tar headers once and cached next to the manifest."""
     dataset_dir = Path(dataset_dir)

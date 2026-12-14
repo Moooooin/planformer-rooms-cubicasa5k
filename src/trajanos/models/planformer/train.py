@@ -73,6 +73,29 @@ def lock_run(folder):
     lock.write_text(str(os.getpid()))
 
 
+def pending_validation(state):
+    """Recover a logged epoch's selection, or validate an unlogged boundary checkpoint."""
+    boundary = state["epoch"] > 0 and state["item"] % state["epoch_items"] == 0
+    history = RUN_DIR / "metrics.jsonl"
+    if not history.is_file():
+        return boundary
+    records = [orjson.loads(line) for line in history.read_bytes().splitlines()]
+    records = [record for record in records if record["stage"] == state["stage"]]
+    if not records:
+        return boundary
+    if any((record["experiment"], record["seed"]) != (EXPERIMENT, RUN_SEED) for record in records):
+        raise InvalidInput("epoch history belongs to another run")
+    last = records[-1]
+    if last["step"] > state["step"] or last["epoch"] > state["epoch"]:
+        raise InvalidInput("epoch history is ahead of the checkpoint; restore a newer copy")
+    if last["step"] != state["step"]:
+        return boundary
+    if not boundary or last["epoch"] != state["epoch"]:
+        raise InvalidInput("epoch history and checkpoint disagree")
+    state["best"] = max(record["val"]["select"] for record in records)
+    return False
+
+
 def backbone_parent(backbone):
     """[[BACKBONE, sha256]] of the frozen backbone weights, registered once (BACKBONE_LICENCE)."""
     if backbone is None:
@@ -119,8 +142,9 @@ if __name__ == "__main__":
 
     # Frozen test cases never reach training or validation (data/frozen/test_sets.json)
     frozen = orjson.loads(FROZEN_TESTS.read_bytes()) if FROZEN_TESTS.is_file() else {}
-    used = np.concatenate([shards.key_buildings(i.keys) for i in index.values()])
-    leaked = sorted(set(used.tolist()).intersection(frozen.get(DATASET, {}).get("cases", ())))
+    used = set().union(*(data.verify_index(value, manifest, split)
+                         for split, value in index.items()))
+    leaked = sorted(used.intersection(frozen.get(DATASET, {}).get("cases", ())))
     if leaked:
         raise InvalidInput(f"{len(leaked)} frozen test buildings of {DATASET} are in train or "
                            f"val: {leaked[:5]}")
@@ -145,6 +169,8 @@ if __name__ == "__main__":
 
     # Resume: the newest checkpoint of this run (local disk or Drive); finished stages never rerun
     path = engine.latest_checkpoint()
+    if path is None and (RUN_DIR / "metrics.jsonl").is_file():
+        raise InvalidInput("epoch history exists without a checkpoint; restore it before resuming")
     resume = orjson.loads(path.with_suffix(".json").read_bytes())["stage"] if path else None
     for stage in RUN_STAGES[RUN_STAGES.index(resume) if resume else 0 :]:
         # Model: heads of the stages so far
@@ -173,12 +199,15 @@ if __name__ == "__main__":
         _, _, scaler = engine.amp_settings()
         ema = engine.make_ema(model)
         state = engine.new_state(stage, epoch_items, manifest["hash"], cache_id)
+        pending = False
         if resume == stage:
             state = engine.load_checkpoint(path, model, optimizer, scheduler, scaler, ema)
             found = (state["manifest"], state["cache"], state["epoch_items"])
             if found != (manifest["hash"], cache_id, epoch_items):
                 raise InvalidInput(f"checkpoint {path} was trained on other data {found}; move it "
                                    f"away to start fresh")
+            pending = pending_validation(state)
+            engine.mirror(path, orjson.loads(path.with_suffix(".json").read_bytes()))
         resume = None
 
         # Loaders: train items sliced at the resumed item; val workers reused every epoch
@@ -187,9 +216,6 @@ if __name__ == "__main__":
         val_loader = data.make_loader(index["val"], val_items, val_mode, False, val_cache)
         eval_model = ema.module if ema is not None else model  # Selected weights: EMA if enabled
 
-        # Training (one print per evaluated epoch); a checkpoint saved at an epoch end is evaluated
-        # again after a resume, because the session may have closed before its evaluation
-        pending = state["epoch"] > 0 and state["item"] % epoch_items == 0
         tick = time.monotonic()
         while pending or state["epoch"] < epochs:
             parts = {} if pending else engine.train_epoch(model, loader, optimizer, scheduler,
@@ -220,8 +246,16 @@ if __name__ == "__main__":
             tick = time.monotonic()
 
     # Final weights: the best checkpoint of the last stage (EMA weights if enabled), on val
-    best_ckpt = torch.load(engine.latest_checkpoint(f"best-{stage}"), map_location="cpu",
-                           weights_only=True)
+    engine.wait_mirror()
+    best_path = engine.latest_checkpoint(f"best-{stage}")
+    if best_path is None:
+        raise InvalidInput("selected checkpoint is missing; restore it before finishing")
+    best_ckpt = torch.load(best_path, map_location="cpu", weights_only=True)
+    if (best_ckpt["state"]["manifest"] != manifest["hash"]
+            or best_ckpt["state"]["best"] != state["best"]):
+        raise InvalidInput("selected checkpoint differs from the dataset or best validation score")
+    if path is not None:
+        engine.mirror(best_path, orjson.loads(best_path.with_suffix(".json").read_bytes()))
     weights_state = best_ckpt["model"]
     if best_ckpt["ema"] is not None:  # AveragedModel keys: "module.<name>" and "n_averaged"
         weights_state = {k.removeprefix("module."): v for k, v in best_ckpt["ema"].items()
@@ -233,6 +267,7 @@ if __name__ == "__main__":
     # (frozen-test guard of research/datasets; the product never imports research)
 
     # Save + register: the effective licence is the most restrictive of own, backbone and data
+    engine.wait_mirror()
     version = f"{RUN_NAME}-{started_at[:19].replace('-', '').replace(':', '')}"
     entry = registry.read_index()["models"].get("planformer", {}).get(version)
     if entry is None:  # A session that closed after registering does not register twice
@@ -252,6 +287,5 @@ if __name__ == "__main__":
         "licence": entry["licence"], "metrics": metrics, "stages": list(RUN_STAGES),
         "dataset_hash": manifest["hash"], "finished_at": utc_now(),
     })
-    engine.wait_mirror()  # Drive copies are complete before the session may close
     print(f"Final {RUN_NAME}: planformer {version} ({entry['licence']})  "
           + "  ".join(f"{k} {metrics[k]:.4f}" for k in PRINT_METRICS))

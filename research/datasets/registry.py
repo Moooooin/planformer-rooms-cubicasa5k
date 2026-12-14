@@ -165,6 +165,10 @@ def load_frozen():
     key = (str(FROZEN_PATH), stat.st_mtime_ns, stat.st_size)
     if key not in _FROZEN:
         entries = orjson.loads(FROZEN_PATH.read_bytes())
+        for name, entry in entries.items():
+            payload = {field: value for field, value in entry.items() if field != "hash"}
+            if entry.get("hash") != content_hash(payload):
+                raise FrozenTestViolation(f"frozen test record of {name} has a mismatched hash")
         _FROZEN.clear()
         _FROZEN[key] = entries, {name: frozenset(e["cases"]) for name, e in entries.items()}
     return _FROZEN[key]
