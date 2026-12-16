@@ -50,9 +50,55 @@ PlanFormer test score:
   val F1s decides. Only the finalist's three seeds are scored on test, each once.
 - **Aggregation:** PlanFormer = mean of its three seeds in every bootstrap replicate.
 - **Budget:** GPU hours per run are recorded; no configuration exceeds Raster2Seq's 35 GPU hours
-  (seeds counted separately). A 512 px input variant is reported in its own row, never selected.
+  (seeds counted separately). A 512 px input variant is reported in its own row (val only),
+  never selected.
 - **Code:** `research/experiments/study_a_rooms.py` (paired grouped bootstrap, 10,000
   replicates over 398 test buildings; a house's floors are resampled together).
+
+**Amendment, 16 Dec 2026, before any PlanFormer test score** (after an independent audit of the
+pipeline; the primary metric, comparator, margin and selection rule are unchanged):
+
+- **Claims.** "Outperforms Raster2Seq" only if the primary is superior. "On par" if it is only
+  non-inferior. The published 88.7 stays next to the reproduced 88.48; `above_published` records
+  whether PlanFormer's own 95 % interval lies above 88.7.
+- **Margin rationale.** 1.0 Room F1 point is below the half-width of Raster2Seq's own 95 %
+  building interval on this test set (about 1.1), so it is the smallest difference the 509
+  images resolve.
+- **Finalist enforced in code.**
+  - Candidates are `rooms_convnext`, `rooms_dinov3_s` and `rooms_dinov3_b`.
+  - `research/experiments/study_a_finalist.py` applies the selection rule to the val results and
+    writes `research/studies/study_a_finalist.json`, with the sha256 of each selected run. That
+    file is committed before any test run.
+  - `planformer_rooms.py --test` refuses every other configuration, every seed outside
+    `RUN_SEEDS` and any other weights.
+  - `study_a_rooms.py` requires exactly the finalist's `RUN_SEEDS`.
+  - Every other configuration, including ablations and the 512 input variant, is reported on val
+    only.
+- **Clusters.** 14 test layouts repeat in another test building (`research/experiments/
+  cubicasa_overlap.py`: the ground truth of one test image, submitted as the other's prediction,
+  reaches Room F1 ≥ 90). Those buildings form one bootstrap cluster, and the per-run intervals
+  in `test.json` resample buildings as well.
+- **Secondary analyses**, all from the same single test pass. They are descriptive; the claims
+  rest on the primary only.
+  1. **Per seed:** F1, the paired interval, and whether each seed alone is non-inferior, plus
+     the standard deviation over seeds.
+  2. **Unseen layouts:** the same comparison on the 478 test images whose layout does not occur
+     in train or val. 31 of 509 do occur: a train or val ground truth, submitted as the
+     prediction, reaches Room F1 ≥ 90. Both methods train on the same split, so these images
+     help both.
+  3. **Inference variants of the same weights:**
+     - one view instead of the 8 dihedral views
+     - the untuned default decode instead of the val-tuned one
+
+     Their effects are therefore reported like for like, and the `rooms_no_tta` retraining is
+     dropped.
+  4. **Evaluator options, both methods on the same predictions:** Raster2Seq's overlap filter
+     switched on, and room match IoU 0.75 (unofficial).
+  5. **Efficiency:** parameters, forward GFLOPs per view, and predict and decode seconds per
+     image on the test GPU. Raster2Seq's official eval is timed on the same GPU.
+- **Environment.** Colab installs the `uv.lock` versions (torch and torchvision as Colab provides
+  them); every run folder keeps `environment.txt` (packages, CUDA, driver). The test hash
+  covers the image bytes.
 
 **Protocol facts (checked 16 Dec 2026 against the paper v3, the code at
 `d938188027cd4f2bed9f95c883e5cc6d80b507f5` and the checkpoints at

@@ -3,13 +3,17 @@
 import argparse
 import functools
 import io
+import json
 import multiprocessing
+import os
 import time
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import orjson
 import torch
+from torch.utils.flop_counter import FlopCounterMode
 
 from research.benchmarks.floorplan_eval import score
 from research.datasets.cubicasa5k import ANNOTATIONS, load_split
@@ -38,6 +42,7 @@ from trajanos.models.planformer.config import (
     RUN_DIR,
     RUN_NAME,
     RUN_SEED,
+    RUN_SEEDS,
     STAGES,
 )
 from trajanos.models.planformer.train import lock_run, pending_validation
@@ -50,7 +55,12 @@ PRINT = ("semantic_miou", "boundary_iou", "opening_iou", *SELECT, "select")
 # Note: True scores doors and windows against centre-line GT, the reading of the published 77.8;
 # the released code compares rectangle edges (Raster2Seq 35.7), reported as window_door_released
 WD_CENTRE_LINES = True
-BOOTSTRAP = 2000  # Resamples of test images
+BOOTSTRAP = 2000  # Resamples of test buildings (a house's floors together)
+FLOORS = 10  # Original ids are house * 10 + floor (coco/annotations/test_image_id_mapping.json)
+# Study A: the finalist chosen on val (study_a_finalist.py), committed before any test run; only
+# its RUN_SEEDS are scored on test
+FINALIST = Path(os.environ.get("TRAJANOS_FINALIST", Path(__file__).resolve().parents[1] / "studies"
+                                / "study_a_finalist.json"))
 CI = (2.5, 97.5)  # Percentiles of the 95 % interval
 BOOTSTRAP_SEED = 0
 F1_EPS = 1e-5  # As the official compute_f1 (fractions)
@@ -101,19 +111,51 @@ def released_wd(predictions, records):
     return {f"window_door_released_{part}": float(scores[f"window_door_{part}"]) for part in PARTS}
 
 
+def buildings(records):
+    """Building index per test record, from the official id mapping of the preprocessing."""
+    mapping = json.loads((ROOM_DATASET_DIR / "coco" / "annotations" /
+                          "test_image_id_mapping.json").read_text())
+    house = {int(new): int(original) // FLOORS for original, new in mapping.items()}
+    _, index = np.unique([house[int(r["image_id"])] for r in records], return_inverse=True)
+    return index
+
+
 def intervals(predictions, records, generator):
-    """95 % bootstrap intervals of the OFFICIAL F1s over test images, and the per-image means."""
+    """95 % intervals of the OFFICIAL F1s over test buildings, and the per-image means."""
     # The official evaluation averages per-image precision and recall, then takes the F1: each
-    # image is scored alone by the official code, a draw averages resampled images the same way
+    # image is scored alone by the official code, a draw averages the images of resampled
+    # buildings the same way
     pr = np.array([[[s[f"{n}_precision"], s[f"{n}_recall"]] for n in NAMES]
                    for s in (score([p], {"images": [r]}, WD_CENTRE_LINES)
                              for p, r in zip(predictions, records, strict=True))]) / 100
-    w = generator.multinomial(len(pr), np.full(len(pr), 1 / len(pr)), size=BOOTSTRAP)
-    means = np.tensordot(w / len(pr), pr, axes=1)  # [R, M, 2]
+    group = buildings(records)
+    count = group.max() + 1
+    w = generator.multinomial(count, np.full(count, 1 / count), size=BOOTSTRAP)[:, group]
+    means = np.tensordot(w / w.sum(axis=1, keepdims=True), pr, axes=1)  # [R, M, 2]
     f1 = 100 * 2 * means[..., 0] * means[..., 1] / (means.sum(axis=-1) + F1_EPS)  # [R, M]
     a, b = pr.mean(axis=0).T  # [M] mean precision, recall of all images
     full = dict(zip(OFFICIAL, (100 * 2 * a * b / (a + b + F1_EPS)).tolist(), strict=True))
     return {k: np.percentile(f1[:, m], CI).tolist() for m, k in enumerate(OFFICIAL)}, full
+
+
+def efficiency(model, images):
+    """Parameters, forward GFLOPs of one view and seconds per image of predict (TTA, no TTA)."""
+    x = torch.zeros(1, 3, *images.shape[1:3], device=DEVICE)
+    with torch.no_grad(), FlopCounterMode(display=False) as counter:
+        model.eval()(x)
+    out = {"parameters": sum(p.numel() for p in model.parameters()),
+           "gflops_per_view": counter.get_total_flops() / 1e9, "device": str(DEVICE),
+           "gpu": torch.cuda.get_device_name() if DEVICE.type == "cuda" else DEVICE.type}
+    for name, tta in (("tta", True), ("no_tta", False)):
+        rooms.predict(model, images[:ROOM_BATCH], tta)  # Warm-up (kernels, autotuning)
+        if DEVICE.type == "cuda":
+            torch.cuda.synchronize()
+        tick = time.perf_counter()
+        rooms.predict(model, images, tta)
+        if DEVICE.type == "cuda":
+            torch.cuda.synchronize()
+        out[f"predict_s_per_image_{name}"] = (time.perf_counter() - tick) / len(images)
+    return out
 
 
 def train_run(steps, pool):
@@ -250,7 +292,7 @@ def finish(model, pool, started_at):
 
 
 def test_once(pool):
-    """Score the finished configuration on test exactly once (marker claimed before scoring)."""
+    """Score a seed of the val-selected finalist on test exactly once (marker before scoring)."""
     if not (RUN_DIR / "result.json").is_file():
         raise InvalidInput(f"{RUN_DIR} holds no finished run (result.json); train and tune first")
     marker = RUN_DIR / "test-started.json"
@@ -264,7 +306,15 @@ def test_once(pool):
     settings = orjson.loads((RUN_DIR / "decode.json").read_bytes())["settings"]
     if settings != result["decode"]:
         raise InvalidInput("decode.json differs from the finished run")
+    finalist = orjson.loads(FINALIST.read_bytes()) if FINALIST.is_file() else {}
+    chosen = finalist.get("runs", {}).get(f"{EXPERIMENT}-s{RUN_SEED}")
+    if finalist.get("experiment") != EXPERIMENT or RUN_SEED not in RUN_SEEDS or chosen is None:
+        raise InvalidInput(f"{RUN_NAME} is not a seed of the Study A finalist ({FINALIST}): only "
+                           f"the configuration selected on val is scored on test")
+    if chosen != result["sha256"]:
+        raise InvalidInput(f"{RUN_NAME}: registered weights differ from the selected run")
     images, records, test_hash = split_data("test")
+    test_hash = content_hash([test_hash, hash_bytes(images.filename)])  # Image bytes too
     with marker.open("xb") as file:  # Exclusive: a second scoring fails here at the latest
         file.write(orjson.dumps({"version": result["version"], "sha256": result["sha256"],
                                  "started_at": utc_now()}))
@@ -273,17 +323,30 @@ def test_once(pool):
     model = rooms.RoomNet(ROOM_BACKBONE, pretrained=False).to(DEVICE,
                                                          memory_format=torch.channels_last)
     model.load_state_dict(torch.load(io.BytesIO(data), map_location="cpu", weights_only=True))
-    predictions = with_ids(rooms.decode_all(rooms.predict(model, images, ROOM_TTA), settings,
-                                            pool), records)
+    maps = rooms.predict(model, images, ROOM_TTA)
+    tick = time.perf_counter()
+    predictions = with_ids(rooms.decode_all(maps, settings, pool), records)
+    decode_s = (time.perf_counter() - tick) / len(records)
     (RUN_DIR / "predictions_test.json").write_bytes(orjson.dumps(predictions))
     metrics = official(predictions, records) | released_wd(predictions, records)
+
+    # Secondary rows of the same weights (pre-registered): one view, and the untuned decode
+    variants = {}
+    for name, view_maps, decode in (("no_tta", rooms.predict(model, images, False), settings),
+                                    ("default_decode", maps, ROOM_DECODE)):
+        rows = with_ids(rooms.decode_all(view_maps, decode, pool), records)
+        (RUN_DIR / f"predictions_test_{name}.json").write_bytes(orjson.dumps(rows))
+        variants[name] = official(rows, records)
+    cost = efficiency(model, images) | {"decode_s_per_image": decode_s,
+                                        "decode_workers": ROOM_WORKERS}
     ci95, check = intervals(predictions, records, np.random.default_rng(BOOTSTRAP_SEED))
     if any(abs(check[k] - metrics[k]) > 1e-6 for k in OFFICIAL):
         raise InvalidInput(f"per-image scores do not reproduce the split scores: {check}")
     engine.write_json(RUN_DIR / "test.json", {
         "version": result["version"], "experiment": EXPERIMENT, "seed": RUN_SEED,
         "images": len(records), "test_hash": test_hash, "metrics": metrics, "ci95": ci95,
-        "bootstrap": BOOTSTRAP, "tta": ROOM_TTA, "decode": settings, "tested_at": utc_now(),
+        "bootstrap": BOOTSTRAP, "tta": ROOM_TTA, "decode": settings, "variants": variants,
+        "efficiency": cost, "finalist": str(FINALIST.name), "tested_at": utc_now(),
     })
     meta = registry.model_meta(MODEL_NAME, result["version"])
     registry.update_meta(MODEL_NAME, result["version"],

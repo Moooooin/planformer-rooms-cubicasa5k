@@ -91,8 +91,10 @@ def load_evaluator():
     return Evaluator_RPlan
 
 
-def score(predictions, annotations, wd_centre_lines=WD_CENTRE_LINES):
+def score(predictions, annotations, wd_centre_lines=WD_CENTRE_LINES, iou_thres=IOU_THRESHOLD,
+          overlap_filter=OVERLAP_FILTER):
     """Official P/R/F1 in percent per metric, the raw results.txt dict and per-scene room F1."""
+    # iou_thres and overlap_filter stay at the protocol values except in robustness checks
     evaluator_class = load_evaluator()
     by_id = {int(p["image_id"]): p for p in predictions}
     images = sorted(annotations["images"], key=lambda image: image["index"])
@@ -109,7 +111,7 @@ def score(predictions, annotations, wd_centre_lines=WD_CENTRE_LINES):
             by_id.get(int(image["image_id"]), empty)
         )
         evaluator = evaluator_class(
-            disable_overlapping_filter=not OVERLAP_FILTER, iou_thres=IOU_THRESHOLD,
+            disable_overlapping_filter=not overlap_filter, iou_thres=iou_thres,
             wd_as_line=WD_AS_LINE,
         )
         scene = evaluator.evaluate_scene(

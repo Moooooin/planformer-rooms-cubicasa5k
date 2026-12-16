@@ -64,6 +64,12 @@ def fake_dataset(root, sizes):
         np.save(folder / "images_256.npy", np.stack([image for image, _ in plans]))
         (folder / "annotations.json").write_text(json.dumps(
             {"split": split, "images": [record for _, record in plans]}))
+        if split == "test":  # Official id mapping: one building (house * 10 + floor) per plan
+            mapping = {str(10 * (k + 1)): record["image_id"] for k, (_, record) in
+                       enumerate(plans)}
+            (root / "coco" / "annotations").mkdir(parents=True)
+            (root / "coco" / "annotations" / "test_image_id_mapping.json").write_text(
+                json.dumps(mapping))
 
 
 def stand_in(predictions, annotations, wd_centre_lines=True):
@@ -269,16 +275,20 @@ def rooms_run(tmp_path, monkeypatch):
         monkeypatch.setattr(registry, "REGISTRY_PATH", root / "models" / "registry.json")
         return root / "run"
 
+    finalist = tmp_path / "study_a_finalist.json"  # Absent until a test writes it
+    monkeypatch.setenv("TRAJANOS_FINALIST", str(finalist))
+
     def run(*argv):
         """Execute research/experiments/planformer_rooms.py with arguments, in this process."""
         monkeypatch.setattr(sys, "argv", ["planformer_rooms", *argv])
         runpy.run_module("research.experiments.planformer_rooms", run_name="__main__")
 
-    return type("RoomsRun", (), {"use": staticmethod(use), "run": staticmethod(run)})
+    return type("RoomsRun", (), {"use": staticmethod(use), "run": staticmethod(run),
+                                 "finalist": finalist})
 
 
 def test_entry_script_resumes_exactly_tunes_and_tests_once(rooms_run):
-    """TU-ROOM-07 (M2): Interrupted training resumes exactly; tuning on val; test scored once."""
+    """TU-ROOM-07 (M2): Exact resume; tuning on val; test once, for the finalist's seeds only."""
     whole = rooms_run.use("whole")
     rooms_run.run()
     split = rooms_run.use("split")
@@ -308,10 +318,22 @@ def test_entry_script_resumes_exactly_tunes_and_tests_once(rooms_run):
     assert [p["image_id"] for p in predictions] == [1000, 1001, 1002]
     assert not (split / "test.json").exists()
 
+    # Test only for a seed of the committed val-selected finalist, with its registered weights
+    with pytest.raises(InvalidInput, match="finalist"):
+        rooms_run.run("--test")
+    run_name = f"{config.EXPERIMENT}-s{config.RUN_SEED}"
+    rooms_run.finalist.write_text(json.dumps(
+        {"experiment": config.EXPERIMENT, "runs": {run_name: "sha256:other"}}))
+    with pytest.raises(InvalidInput, match="selected run"):
+        rooms_run.run("--test")
+    rooms_run.finalist.write_text(json.dumps(
+        {"experiment": config.EXPERIMENT, "runs": {run_name: result["sha256"]}}))
     rooms_run.run("--test")
     test = orjson.loads((split / "test.json").read_bytes())
     assert test["images"] == 3 and len(test["ci95"]) == 5
     assert all(0 <= low <= high <= 100 for low, high in test["ci95"].values())
+    assert set(test["variants"]) == {"no_tta", "default_decode"}
+    assert test["efficiency"]["parameters"] > 0 and test["efficiency"]["gflops_per_view"] > 0
     with pytest.raises(InvalidInput, match="scored on test already"):
         rooms_run.run("--test")
     assert registry.model_meta("planformer_rooms", result["version"])["metrics"]["test"]

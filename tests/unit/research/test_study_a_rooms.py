@@ -6,7 +6,7 @@ import numpy as np
 import orjson
 import pytest
 
-from research.experiments import study_a_rooms
+from research.experiments import planformer_rooms, study_a_finalist, study_a_rooms
 from trajanos.core.errors import InvalidInput
 
 # Test ids and their original ids (house * 10 + floor): houses 1 and 3 have several floors
@@ -14,7 +14,7 @@ MAPPING = {"10": 1, "11": 2, "20": 3, "30": 4, "31": 5, "32": 6}
 SQUARE = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]
 
 
-def stand_in(predictions, annotations, wd_centre_lines=True):
+def stand_in(predictions, annotations, wd_centre_lines=True, **options):
     """Every precision and recall is 10 points per predicted room (one image at a time)."""
     value = min(100.0, 10.0 * len(predictions[0]["rooms"]))
     return {f"{n}_{part}": value for n in study_a_rooms.NAMES for part in ("precision", "recall")}
@@ -35,7 +35,15 @@ def setup(tmp_path, monkeypatch):
     records = [{"image_id": str(i)} for i in MAPPING.values()]
     (data / "test" / "annotations.json").write_text(json.dumps({"images": records}))
     (data / "coco" / "annotations" / "test_image_id_mapping.json").write_text(json.dumps(MAPPING))
-    monkeypatch.setattr(study_a_rooms, "ROOM_DATASET_DIR", data)
+    for module in (study_a_rooms, planformer_rooms):
+        monkeypatch.setattr(module, "ROOM_DATASET_DIR", data)
+    finalist = tmp_path / "finalist.json"
+    finalist.write_text(json.dumps({"experiment": "rooms_convnext"}))
+    monkeypatch.setattr(study_a_rooms, "FINALIST", finalist)
+    monkeypatch.setattr(study_a_rooms, "RUN_SEEDS", (42, 43))
+    overlap = tmp_path / "overlap.json"  # Image 6 seen in train; images 3 and 4 one layout
+    overlap.write_text(json.dumps({"seen": ["6"], "test_pairs": [["3", "4"]]}))
+    monkeypatch.setattr(study_a_rooms, "OVERLAP", overlap)
     monkeypatch.setattr(study_a_rooms, "score", stand_in)
     monkeypatch.setattr(study_a_rooms, "BOOT_N", 500)
     monkeypatch.setattr("research.baselines.raster2seq.PRODUCT_MODE", False)  # Research run
@@ -58,7 +66,7 @@ def setup(tmp_path, monkeypatch):
         metrics = dict.fromkeys(study_a_rooms.OFFICIAL, full_f1(rooms))
         (folder / "test.json").write_text(json.dumps(
             {"experiment": "rooms_convnext", "seed": seed, "test_hash": test_hash,
-             "metrics": metrics}))
+             "metrics": metrics, "variants": {"no_tta": metrics}, "efficiency": {}}))
         return folder
 
     return r2s, r2s_rooms, run
@@ -67,32 +75,77 @@ def setup(tmp_path, monkeypatch):
 def test_paired_comparison_and_decision(setup):
     """TU-ROOM-09 (M2): Paired by building; equal methods differ by 0, better ones are superior."""
     r2s, r2s_rooms, run = setup
-    same = study_a_rooms.compare([run("same-s42", 42, r2s_rooms)], r2s)
+    same = study_a_rooms.compare([run("same-s42", 42, r2s_rooms), run("same-s43", 43, r2s_rooms)],
+                                 r2s, overlap=study_a_rooms.OVERLAP)
     row = same["metrics"]["room_f1"]
-    assert row["difference_ci95"] == [0.0, 0.0] and same["buildings"] == 3
+    assert row["difference_ci95"] == [0.0, 0.0] and row["seed_sd"] == 0.0
     assert same["non_inferior"] and not same["superior"]
+    assert same["buildings"] == 3 and same["clusters"] == 2  # Houses 2 and 3 share a layout
+    assert same["unseen"]["images"] == 5 and same["unseen"]["non_inferior"]
+    assert all(seed["non_inferior"] for seed in same["seeds"].values())
+    assert set(same["checks"]) == set(study_a_rooms.CHECKS)
 
     better = [run("better-s42", 42, [10] * 6), run("better-s43", 43, [9, 10, 10, 9, 10, 10])]
-    result = study_a_rooms.compare(better, r2s)
+    result = study_a_rooms.compare(better, r2s, overlap=study_a_rooms.OVERLAP)
     row = result["metrics"]["room_f1"]
     assert row["planformer"] == pytest.approx((full_f1([10] * 6)
                                                + full_f1([9, 10, 10, 9, 10, 10])) / 2)
+    assert row["seed_range"] == [pytest.approx(full_f1([9, 10, 10, 9, 10, 10])),
+                                 pytest.approx(full_f1([10] * 6))]
     assert row["difference_ci95"][0] > 0 and result["superior"]
 
-    worse = study_a_rooms.compare([run("worse-s42", 42, [5] * 6)], r2s)
+    worse = study_a_rooms.compare([run("worse-s42", 42, [5] * 6), run("worse-s43", 43, [5] * 6)],
+                                  r2s, overlap=study_a_rooms.OVERLAP)
     assert not worse["non_inferior"]
 
 
 def test_refuses_inconsistent_runs(setup):
-    """TU-ROOM-10 (M2): Mixed test splits, repeated seeds or edited test.json are refused."""
+    """TU-ROOM-10 (M2): Mixed splits, repeated or missing seeds, non-finalists, edits refused."""
     r2s, r2s_rooms, run = setup
+
+    def compare(*runs):
+        """Comparison of these run folders against the stand-in Raster2Seq."""
+        return study_a_rooms.compare(list(runs), r2s, overlap=study_a_rooms.OVERLAP)
+
     with pytest.raises(InvalidInput, match="test split"):
-        study_a_rooms.compare([run("a-s42", 42, r2s_rooms), run("b-s43", 43, r2s_rooms, "x")], r2s)
+        compare(run("a-s42", 42, r2s_rooms), run("b-s43", 43, r2s_rooms, "x"))
     with pytest.raises(InvalidInput, match="seed"):
-        study_a_rooms.compare([run("c-s42", 42, r2s_rooms), run("d-s42", 42, r2s_rooms)], r2s)
+        compare(run("c-s42", 42, r2s_rooms), run("d-s42", 42, r2s_rooms))
+    with pytest.raises(InvalidInput, match="finalist"):  # One seed of the two
+        compare(run("f-s42", 42, r2s_rooms))
+    study_a_rooms.FINALIST.write_text(json.dumps({"experiment": "rooms_dinov3_s"}))
+    with pytest.raises(InvalidInput, match="finalist"):
+        compare(run("g-s42", 42, r2s_rooms), run("g-s43", 43, r2s_rooms))
+    study_a_rooms.FINALIST.write_text(json.dumps({"experiment": "rooms_convnext"}))
     edited = run("e-s42", 42, r2s_rooms)
     test = json.loads((edited / "test.json").read_text())
     test["metrics"]["room_f1"] += 1
     (edited / "test.json").write_text(json.dumps(test))
     with pytest.raises(InvalidInput, match="reproduce"):
-        study_a_rooms.compare([edited], r2s)
+        compare(edited, run("e-s43", 43, r2s_rooms))
+
+
+def test_finalist_is_chosen_on_val_by_the_frozen_rule(tmp_path, monkeypatch):
+    """TU-ROOM-12 (M2): Complete candidates only; highest val Room F1, ties by the five F1s."""
+    monkeypatch.setattr(study_a_finalist, "RUN_SEEDS", (42, 43))
+
+    def write(name, seeds, room, others):
+        """result.json of a finished run per seed with these val F1s."""
+        for seed in seeds:
+            folder = tmp_path / f"{name}-s{seed}"
+            folder.mkdir()
+            val = dict.fromkeys(study_a_finalist.OFFICIAL, others) | {"room_f1": room}
+            (folder / "result.json").write_text(json.dumps({"val": val, "sha256": name}))
+
+    write("rooms_convnext", (42, 43), 89.00, 60.0)
+    write("rooms_dinov3_s", (42, 43), 89.05, 70.0)  # Within 0.1: the five F1s decide
+    write("rooms_dinov3_b", (42,), 95.0, 90.0)  # One seed missing: not a candidate
+    write("rooms_512", (42, 43), 99.0, 99.0)  # Never a candidate
+    found = study_a_finalist.candidates(tmp_path)
+    assert set(found) == {"rooms_convnext", "rooms_dinov3_s"}
+    name, table = study_a_finalist.select(found)
+    assert name == "rooms_dinov3_s" and table[name]["room_f1"] == pytest.approx(89.05)
+    write("rooms_dinov3_b", (43,), 95.0, 90.0)
+    assert study_a_finalist.select(study_a_finalist.candidates(tmp_path))[0] == "rooms_dinov3_b"
+    with pytest.raises(InvalidInput, match="no candidate"):
+        study_a_finalist.select({})
