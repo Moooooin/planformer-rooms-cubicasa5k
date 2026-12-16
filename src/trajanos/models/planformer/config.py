@@ -195,6 +195,10 @@ STAGES = {
                       "relation"), "data": "images", "epochs": 10, "lr": 0.25,
             "losses": ("seg", "junction", "vector", "annotation", "association", "topology",
                        "reproj", "nll", "metric")},
+    # Room stage on CubiCasa5K (rooms.py, research/experiments/planformer_rooms.py), not in
+    # STAGE_ORDER: its own run trains every part end to end
+    "rooms": {"train": ("encoder", "stem", "decoder", "head"), "data": "images", "epochs": 40,
+              "lr": 1.0, "losses": ("semantic", "boundary", "opening", "corner", "offset")},
 }
 STAGE_ORDER = ("dense", "vector", "annotation", "joint")  # M3 appends "aux"
 
@@ -242,6 +246,63 @@ RASTER_SIGMA = 1.0  # Line half-width of the soft rasteriser, grid cells
 METRIC_SCALE_M = 0.01  # Station errors are divided by this before squaring
 METRIC_PRIOR_SIGMA_M = 0.05  # Prior std of a drawn station position in the metric loss
 LOSS_PROBE_STEPS = 50  # Steps of the loss-scale probe before a stage (logged, plan 4.1)
+
+# Rooms (CubiCasa5K stage): dense maps at the 256 evaluation frame of Raster2Seq (arXiv
+# 2602.09016) decoded to room polygons with types and door / window segments (rooms.py)
+ROOM_DATASET_DIR = DATA_DIR / "datasets" / "cubicasa5k_r2s"  # <split>/images_256.npy, ...
+ROOM_CATEGORIES = ("Outdoor", "Kitchen", "Living Room", "Bed Room", "Bath", "Entry", "Storage",
+                   "Garage", "Undefined")  # Room categories 0-8; semantic class = category + 1
+ROOM_OPENINGS = (9, 10)  # Window, door categories; opening mask channels in this order
+ROOM_FRAME = 256  # Evaluation frame px: targets, outputs, decode and predictions
+ROOM_INPUT = 256  # Note: 256 = the Raster2Seq input; 512 = images_512.npy (separate variant)
+# Targets and scores always use the official 256-frame GT (annotations.json); the 512 crops
+# match that frame only to <= 1 px (ResizeAndPad floors the size, pads pad // 2)
+ROOM_UPSAMPLE = 2  # Network input side ROOM_FRAME * ROOM_UPSAMPLE, so thin walls survive
+ROOM_BACKBONE = "convnext_tiny"  # Note: or "dinov3_vits16", "dinov3_vitb16" (BACKBONE_DIR), "none"
+ROOM_STEM_DIM = 32  # Stride-2 RGB stem: the lateral at the output resolution
+ROOM_DEC_DIMS = (256, 192, 128, 64, 48)  # UNet decoder at strides 32, 16, 8, 4, 2 of the input
+ROOM_BOUNDARY_PX = 2  # cv2 thickness of the room edges in the boundary target (2: 3 px wide)
+ROOM_OPENING_PX = 2  # cv2 thickness of 2-point openings in the opening masks (2: 3 px wide)
+ROOM_CORNER_SIGMA = 1.5  # Gaussian of the corner heatmap target, px
+ROOM_PRIORS = (0.1, 0.02, 0.01)  # Initial boundary, opening and corner probabilities
+ROOM_DIHEDRAL = True  # Random flip + quarter turn (8 transforms) of image and polygons
+ROOM_JITTER = 0.1  # Largest relative change of brightness, contrast, saturation and gamma
+ROOM_LAMBDA_SEMANTIC = 1.0  # CE + Dice over the 10 classes
+ROOM_LAMBDA_BOUNDARY = 1.0  # BCE + Dice; 0 = no boundary channel (decode ignores it)
+ROOM_LAMBDA_OPENING = 1.0  # BCE + Dice of window and door masks
+ROOM_LAMBDA_CORNER = 1.0  # Penalty-reduced focal loss (FOCAL_ALPHA, FOCAL_BETA)
+ROOM_LAMBDA_OFFSET = 1.0  # Sub-pixel corner offset L1
+ROOM_DICE = 1.0  # Dice weight next to CE / BCE
+ROOM_BATCH = 16
+ROOM_WORKERS = 8  # Note: Colab A100 has 12 vCPUs; decode and tuning share them
+ROOM_LR = 2e-4  # Decoder and head; the pretrained encoder trains at ROOM_LR * ROOM_BACKBONE_LR
+ROOM_BACKBONE_LR = 0.5
+ROOM_WARMUP_STEPS = 500
+ROOM_CLIP_NORM = 1.0
+ROOM_TTA = True  # Probabilities averaged over the 8 dihedral transforms before decoding
+# Decode: defaults before tuning; tuned on val (coordinate search over ROOM_TUNE, official
+# metric) and stored in RUN_DIR / "decode.json"; never tuned on test
+ROOM_DECODE = {
+    "boundary_t": 0.5,  # Interior = room class and boundary probability below this
+    "watershed": 0.0,  # Distance-transform seeds at least this deep split components; 0 = off
+    "grow_px": 2.0,  # Components grow back by up to this into room pixels (boundary width)
+    "min_area": 100.0,  # Protocol: rooms need area >= 100 px^2 and >= 3 corners
+    "eps": 1.5,  # approxPolyDP tolerance, px
+    "peak_t": 0.3,  # Corner peaks (3 x 3 maxima) above this
+    "snap_px": 4.0,  # Vertices snap to the nearest corner peak within this; 0 = off
+    "collinear_deg": 10.0,  # Vertices turning less than this are dropped
+    "manhattan_deg": 5.0,  # Edges within this of an axis become axis-parallel; 0 = off
+    "opening_t": 0.5,  # Opening mask probability threshold
+    "opening_min_px": 4.0,  # Smaller opening components are dropped
+}
+ROOM_TUNE = {
+    "boundary_t": (0.3, 0.4, 0.5, 0.6, 0.7), "watershed": (0.0, 3.0, 5.0),
+    "grow_px": (1.0, 2.0, 3.0, 4.0), "eps": (1.0, 1.5, 2.0, 3.0), "peak_t": (0.2, 0.3, 0.5),
+    "snap_px": (0.0, 2.0, 4.0, 6.0), "collinear_deg": (5.0, 10.0, 15.0, 20.0),
+    "manhattan_deg": (0.0, 5.0, 10.0), "opening_t": (0.3, 0.4, 0.5, 0.6),
+    "opening_min_px": (2.0, 4.0, 8.0),
+}
+ROOM_TUNE_PASSES = 2  # Coordinate-search passes over ROOM_TUNE
 
 # Experiments: name -> overrides of the settings above, applied once at import; a run picks its
 # entry by TRAJANOS_EXPERIMENT and its replicate by TRAJANOS_SEED. Settings change only through a
@@ -299,6 +360,21 @@ EXPERIMENTS = {
     # Data scaling: shares of the training buildings (100 % = base)
     "data_10": {"TRAIN_FRACTION": 0.1},
     "data_30": {"TRAIN_FRACTION": 0.3},
+    # Room stage on CubiCasa5K (research/experiments/planformer_rooms.py); each variant changes
+    # one setting of rooms_convnext, the headline candidate (the ROOM_ defaults)
+    "rooms_convnext": {},
+    "rooms_dinov3_s": {"ROOM_BACKBONE": "dinov3_vits16"},
+    "rooms_dinov3_b": {"ROOM_BACKBONE": "dinov3_vitb16"},
+    "rooms_512": {"ROOM_INPUT": 512},  # 512 rendering of the same crops, reported separately
+    "rooms_no_tta": {"ROOM_TTA": False},
+    "rooms_no_boundary": {"ROOM_LAMBDA_BOUNDARY": 0.0},
+    # Pipeline checks: CPU minutes on a tiny dataset; a short real-data run on a laptop GPU
+    "rooms_smoke": {"ROOM_BACKBONE": "none", "ROOM_UPSAMPLE": 1, "ROOM_STEM_DIM": 16,
+                    "ROOM_DEC_DIMS": (32, 32, 32, 16, 16), "ROOM_BATCH": 2, "ROOM_WORKERS": 0,
+                    "ROOM_WARMUP_STEPS": 2, "ROOM_LR": 3e-3, "ROOM_TUNE_PASSES": 1,
+                    "STAGES": {"rooms": {"epochs": 2}}, "CHECKPOINT_MINUTES": 0},
+    "rooms_sanity": {"ROOM_BATCH": 8, "ROOM_WORKERS": 4, "ROOM_WARMUP_STEPS": 100,
+                     "ROOM_TUNE_PASSES": 1, "STAGES": {"rooms": {"epochs": 1}}},
 }
 RUN_SEEDS = (42, 43, 44)  # Replicates of a finalist (init and data order; splits never change)
 RUN_SEED = int(os.environ.get("TRAJANOS_SEED", RUN_SEEDS[0]))
