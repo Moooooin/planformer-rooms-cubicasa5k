@@ -66,9 +66,9 @@ MAPS = ("semantic", "boundary", "window", "door", "corner", "dx", "dy")
 OUT = CLASSES + len(MAPS) - 1  # Network logits: CLASSES semantic, then one per map after it
 DINOV3 = ("dinov3_vits16", "dinov3_vitb16")
 SHIFT = 4  # Fractional bits of the cv2 drawing calls (1 / 16 px)
-# Recompute activations in the backward pass where memory is short (18 GB unified on the Mac):
-# the same gradients (saved RNG state for stochastic depth), so not a training setting
-RECOMPUTE = DEVICE.type == "mps"
+# Note: True recomputes activations in the backward pass (less memory, about 30 % slower); the
+# same gradients (saved RNG state for stochastic depth), so not a training setting
+RECOMPUTE = False
 PROXY_IOU = 0.5  # Stand-in scorer (tests, epoch logs): room match IoU, as the protocol
 PROXY_PX = 10.0  # Stand-in scorer: corner and opening endpoint tolerance, as the protocol
 PROXY_NAMES = ("room", "room_sem", "corner", "wd")

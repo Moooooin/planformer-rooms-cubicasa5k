@@ -368,6 +368,9 @@ EXPERIMENTS = {
     "rooms_512": {"ROOM_INPUT": 512},  # 512 rendering of the same crops, reported separately
     "rooms_no_tta": {"ROOM_TTA": False},
     "rooms_no_boundary": {"ROOM_LAMBDA_BOUNDARY": 0.0},
+    # Batch 8 for 18 GB Apple GPUs (batch 16 swaps there): its own configuration, never pooled
+    # with rooms_convnext seeds
+    "rooms_convnext_b8": {"ROOM_BATCH": 8, "ROOM_WORKERS": 4},
     # Pipeline checks: CPU minutes on a tiny dataset; a short real-data run on a laptop GPU
     "rooms_smoke": {"ROOM_BACKBONE": "none", "ROOM_UPSAMPLE": 1, "ROOM_STEM_DIM": 16,
                     "ROOM_DEC_DIMS": (32, 32, 32, 16, 16), "ROOM_BATCH": 2, "ROOM_WORKERS": 0,

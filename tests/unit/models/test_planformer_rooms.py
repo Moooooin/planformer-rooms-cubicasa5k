@@ -318,7 +318,7 @@ def test_entry_script_resumes_exactly_tunes_and_tests_once(rooms_run):
 
 
 def test_recompute_gives_identical_gradients(monkeypatch):
-    """TU-ROOM-08 (M2): Activation recompute (RECOMPUTE, used on MPS) leaves gradients unchanged."""
+    """TU-ROOM-08 (M2): Activation recompute (RECOMPUTE) leaves the gradients unchanged."""
     torch.manual_seed(0)
     model = rooms.RoomNet("none", pretrained=False).train()
     x = torch.rand(2, 3, 256, 256)
