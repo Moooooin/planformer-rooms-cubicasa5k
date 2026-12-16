@@ -82,10 +82,11 @@ def png_counts(folder):
     return {split: sum(1 for _ in (folder / split).glob("*.png")) for split in SPLITS}
 
 
-def vendor(args, log, workers=1):
+def vendor(args, log, workers=1, keep_aux=True):
     """Run this module in the Raster2Seq venv with args, output to log; raise if it fails."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, **VENDOR_ENV, "R2S_WORKERS": str(workers)}
+    env = {**os.environ, **VENDOR_ENV, "R2S_WORKERS": str(workers),
+           "R2S_KEEP_AUX": str(int(keep_aux))}
     with log.open("w") as f:
         result = subprocess.run([str(R2S_PYTHON), "-m", "research.datasets.cubicasa5k", *args],
                                 cwd=REPO, env=env, stdout=f, stderr=subprocess.STDOUT)
@@ -94,33 +95,45 @@ def vendor(args, log, workers=1):
 
 
 def apply_patches():
-    """Apply the diff blocks of PATCHES to the official checkout once; print one line."""
+    """Apply each diff block of PATCHES to the official checkout once; print one line."""
     blocks = PATCHES.read_text().split("```diff\n")[1:]
     diff = R2S_DIR / ".trajanos_cubicasa5k.diff"
-    diff.write_text("".join(block.split("```")[0] for block in blocks))
-    command = ["patch", "-d", str(R2S_DIR), "-p1", "--silent", "-i", str(diff)]
-    applied = subprocess.run([*command, "-R", "--dry-run", "--force"], capture_output=True)
-    if applied.returncode:
-        subprocess.run([*command, "--forward"], check=True)
-    print(f"patches: {len(blocks)} from {PATCHES.name} "
-          f"{'already applied' if applied.returncode == 0 else 'applied'}")
+    new = 0
+    for block in blocks:
+        diff.write_text(block.split("```")[0])
+        command = ["patch", "-d", str(R2S_DIR), "-p1", "--silent", "-i", str(diff)]
+        # A reverse dry run that succeeds -> this block is applied already
+        applied = subprocess.run([*command, "-R", "--dry-run", "--force"], capture_output=True)
+        if applied.returncode:
+            subprocess.run([*command, "--forward"], check=True)
+            new += 1
+    print(f"patches: {len(blocks)} from {PATCHES.name}, {new} newly applied")
 
 
-def run_step(name, out, folder, commands, workers, force, expected=None):
-    """Run official scripts into folder unless its marker matches the PNGs there; True if run."""
+def step_done(name, out, folder):
+    """Marker of a finished step whose PNG counts still match the folder, else None."""
     marker = out / "steps" / f"{name}.json"
-    if marker.is_file() and not force:
-        done = json.loads(marker.read_text())
-        if done["counts"] == png_counts(folder):
-            print(f"{name}: done earlier ({done['counts']} PNGs, {done['seconds']:.0f} s), skipped")
-            return False
+    if not marker.is_file():
+        return None
+    done = json.loads(marker.read_text())
+    return done if done["counts"] == png_counts(folder) else None
+
+
+def run_step(name, out, folder, commands, workers, force, expected=None, keep_aux=True):
+    """Run official scripts into folder unless its marker matches the PNGs there; True if run."""
+    done = step_done(name, out, folder)
+    if done is not None and not force:
+        print(f"{name}: done earlier ({done['counts']} PNGs, {done['seconds']:.0f} s), skipped")
+        return False
 
     # A missing or stale marker -> the step starts over from an empty folder
     start = time.perf_counter()
+    marker = out / "steps" / f"{name}.json"
     marker.unlink(missing_ok=True)
     shutil.rmtree(folder, ignore_errors=True)
     for script, script_args in commands:
-        vendor(["_official", script, *script_args], out / "logs" / f"{name}_{script}.log", workers)
+        vendor(["_official", script, *script_args], out / "logs" / f"{name}_{script}.log",
+               workers, keep_aux)
     counts = png_counts(folder)
     if expected is not None and counts != expected:
         raise RuntimeError(f"{name}: {counts} PNGs, expected {expected}")
@@ -147,7 +160,7 @@ def exported(out, split, zip_hash, images):
     return source
 
 
-def build(raw, out, workers):
+def build(raw, out, workers, keep_aux=False):
     """CubiCasa5K release -> official preprocessed COCO dataset in out/coco -> npy + json export."""
     raw, out = raw.resolve(), out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -168,34 +181,52 @@ def build(raw, out, workers):
     print(f"release: {zip_path.name} sha256 {zip_hash}, official split {folders}")
     apply_patches()
 
-    # Official run.sh step 1: one image + json per plan folder (FloorplanSVG, F1_scaled.png)
+    # Official run.sh step 1: one image + json per plan folder (FloorplanSVG, F1_scaled.png);
+    # its plan masks in coco_v4/<split>_aux feed step 2 -> rerun it if step 2 must run without them
     coco_v4, coco = out / "coco_v4", out / "coco"
+    masks = all((coco_v4 / f"{split}_aux").is_dir() for split in SPLITS)
     ran = run_step("coco_v4", out, coco_v4, [
         ("create_coco_cc5k.py", [f"--data_root={raw}/", f"--output={coco_v4}/",
-                                 "--disable_wd2line"])], workers, False, folders)
+                                 "--disable_wd2line"])],
+        workers, step_done("refine", out, coco) is None and not masks, folders)
 
     # Official run.sh steps 2 + 3: split multi-plan images, then merge the jsons per split
     ran = run_step("refine", out, coco, [
         ("floorplan_extraction.py", ["--data_root", f"{coco_v4}/", "--output", f"{coco}/"]),
         ("combine_json.py", ["--input", f"{coco}/", "--output", f"{coco}/annotations/"])],
-        workers, ran)
+        workers, ran, keep_aux=keep_aux)
+
+    # Debug figures and step 1 masks (<split>_aux): never read after step 2
+    if not keep_aux:
+        for folder in (coco_v4, coco):
+            for split in SPLITS:
+                shutil.rmtree(folder / f"{split}_aux", ignore_errors=True)
 
     # Export: the official test-mode dataset per split at every size, then re-checked
+    counts = {}
     for split in SPLITS:
         images = len(json.loads((coco / "annotations" / f"{split}.json").read_text())["images"])
         source = None if ran else exported(out, split, zip_hash, images)
         if source is not None:
+            counts[split] = source["counts"]
             print(f"export {split}: done earlier ({source['counts']}), skipped")
             continue
         start = time.perf_counter()
         vendor(["_export", str(coco), str(out), split, zip_hash],
                out / "logs" / f"export_{split}.log")
         source = exported(out, split, zip_hash, images)
+        counts[split] = source["counts"]
         print(f"export {split}: {source['counts']}, {source['verified']} images re-checked "
               f"bit-exact, 512 vs 2x256 max offset {source['offset_512']:.3f} px, "
               f"{time.perf_counter() - start:.0f} s")
 
-    print(f"cubicasa5k: {out} in {time.perf_counter() - total:.0f} s")
+    # Summary as scored, + PNGs of window/door-only regions that no annotation lists
+    pngs = png_counts(coco)
+    scored = ", ".join(f"{split} {c['images']}/{c['rooms']}/{c['openings']}"
+                       for split, c in counts.items())
+    strays = ", ".join(f"{split} {pngs[split] - c['images']}" for split, c in counts.items())
+    print(f"cubicasa5k: {out} in {time.perf_counter() - total:.0f} s; images/rooms/openings "
+          f"{scored}; stray PNGs never loaded {strays}")
 
 
 def run_official(script, script_args, workers):
@@ -215,6 +246,16 @@ def run_official(script, script_args, workers):
         return context.Pool(workers, **kwargs)
 
     multiprocessing.Pool = pool
+
+    # Without --keep-aux: no per-crop debug figures (58 GB in floorplan_extraction.py's *_aux/)
+    def skip_figure(*args, **kwargs):
+        """Debug figure not drawn."""
+
+    if script == "floorplan_extraction.py" and os.environ["R2S_KEEP_AUX"] == "0":
+        sys.path.insert(0, str(R2S_DIR))
+        import util.plot_utils
+
+        util.plot_utils.plot_semantic_rich_floorplan_opencv = skip_figure
 
     # As `cd data_preprocess/cubicasa5k && python script ...`
     os.chdir(PREPROCESS)
@@ -277,13 +318,15 @@ def export_split(coco, out, split, zip_hash):
         frames[size] = records
         print(f"{split} {size}: {len(records)} images written")
 
-    # 512 frame vs twice the 256 frame (int resize sizes and pad // 2 -> not exactly 2x)
+    # 512 frame vs twice the 256 frame (int resize sizes and pad // 2 -> not exactly 2x) as the
+    # largest point-to-nearest-point distance: resort_corners may pick another start corner
     offset = 0.0
     for small, large in zip(frames[256], frames[512], strict=True):
         for kind in ("rooms", "openings"):
             for a, b in zip(small[kind], large[kind], strict=True):
-                gap = np.abs(2 * np.array(a["polygon"]) - np.array(b["polygon"])).max()
-                offset = max(offset, float(gap))
+                gaps = np.linalg.norm(2 * np.array(a["polygon"])[:, None]
+                                      - np.array(b["polygon"])[None], axis=2)
+                offset = max(offset, float(gaps.min(axis=0).max()), float(gaps.min(axis=1).max()))
 
     # Annotations json per size
     verified = len(frames[256]) if VERIFY[split] is None else min(VERIFY[split], len(frames[256]))
@@ -317,10 +360,12 @@ def main(argv=None):
     parser.add_argument("--raw", type=Path, default=RAW_DIR, help="Unzipped release root")
     parser.add_argument("--out", type=Path, default=OUT_DIR, help="Dataset folder")
     parser.add_argument("--workers", type=int, default=WORKERS, help="Preprocessing processes")
+    parser.add_argument("--keep-aux", action="store_true",
+                        help="Keep the official debug figures and step 1 masks (<split>_aux/)")
     args = parser.parse_args(argv)
     if args.workers < 1:
         parser.error("--workers must be at least 1")
-    build(args.raw, args.out, args.workers)
+    build(args.raw, args.out, args.workers, args.keep_aux)
 
 
 if __name__ == "__main__":

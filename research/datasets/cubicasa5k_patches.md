@@ -12,7 +12,7 @@ The evaluation patches of the baseline (`research/baselines/raster2seq_patches.m
 ## Runtime shims (no file change)
 
 `run_official` in `cubicasa5k.py` runs each script as `cd data_preprocess/cubicasa5k && python
-<script>` does, through `runpy.run_path(..., run_name="__main__")`, with three shims:
+<script>` does, through `runpy.run_path(..., run_name="__main__")`, with four shims:
 
 - **Fork pool.** Both scripts define their `Pool` worker function under `if __name__ ==
   "__main__"`, which only works with the `fork` start method (Linux default; macOS defaults to
@@ -23,6 +23,10 @@ The evaluation patches of the baseline (`research/baselines/raster2seq_patches.m
 - **`matplotlib.cm.get_cmap`** (removed in matplotlib 3.9) is set to `matplotlib.pyplot.get_cmap`,
   the same function; `create_coco_cc5k.py` uses it for the debug figures of the first 100 plans per
   split only (`*_aux/`).
+- **No crop figures** (without `--keep-aux`): `floorplan_extraction.py` draws two figures per
+  source image and crop into `<split>_aux/` (58 GB) through `plot_semantic_rich_floorplan_opencv`;
+  that function is replaced by a no-op before the script imports it. Figures only: annotations,
+  crops and the exported dataset are byte-identical with and without it.
 
 Package versions differ from `requirements.txt` (numpy 1.26.4, shapely 1.8.2, scikit-image
 0.19.0, opencv unpinned; none has Python 3.13 wheels): the venv has numpy 2.5, shapely 2.2,
@@ -59,4 +63,34 @@ np.round(vv)` unpacks a 3x1 `np.matrix` into 1x1 matrices; assigning one to `X[i
  
      rr, cc = polygon(Y, X)
  
+```
+
+## 2. Wall ids above 255 in a uint8 array (numpy 2)
+
+File: `data_preprocess/cubicasa5k/house.py`, `House.__init__`. Why: `self.wall_ids` is `uint8`
+and plans with more than 255 walls assign `wall_id = 256`; numpy 2 raises `OverflowError`
+(NEP 50), numpy 1.26 warned and wrapped to `wall_id % 256`. The patch keeps that wrap.
+`wall_ids` is never read anywhere in the checkout, so no output depends on it.
+
+```diff
+--- a/data_preprocess/cubicasa5k/house.py
++++ b/data_preprocess/cubicasa5k/house.py
+@@ -425,7 +425,7 @@
+                     wall.rr, wall.cc = self._clip_outside(wall.rr, wall.cc)
+                     self.wall_objs.append(wall)
+                     self.walls[wall.rr, wall.cc] = room_list["Wall"]
+-                    self.wall_ids[wall.rr, wall.cc] = wall_id
++                    self.wall_ids[wall.rr, wall.cc] = wall_id % 256  # trajanos patch: numpy 2 (uint8 wrap)
+                     self.wall_ends.append(wall.end_points)
+ 
+                     Y, X = self._clip_outside(wall.Y, wall.X)
+@@ -439,7 +439,7 @@
+                     wall.rr, wall.cc = self._clip_outside(wall.rr, wall.cc)
+                     self.wall_objs.append(wall)
+                     self.walls[wall.rr, wall.cc] = room_list["Railing"]
+-                    self.wall_ids[wall.rr, wall.cc] = wall_id
++                    self.wall_ids[wall.rr, wall.cc] = wall_id % 256  # trajanos patch: numpy 2 (uint8 wrap)
+                     self.wall_ends.append(wall.end_points)
+ 
+                     Y, X = self._clip_outside(wall.Y, wall.X)
 ```
