@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import orjson
 
+from research.benchmarks import published
 from research.figures import style
 
 PROXY = ("room_f1", "room_sem_f1", "corner_f1", "wd_f1")  # Val proxy scores per epoch (rooms.py)
@@ -120,6 +121,31 @@ def plot_differences(result, out):
     style.save(fig, out / "study_a_differences")
 
 
+def plot_leaderboard(result, out):
+    """Test Room F1 of the published methods, the reproduced Raster2Seq and PlanFormer (CIs)."""
+    rows = [(f"{name} (published)", row["room_f1"], None, style.LIGHT)
+            for name, row in sorted(published.table().items(), key=lambda i: i[1]["room_f1"])]
+    room = result["metrics"]["room_f1"]
+    rows += [("Raster2Seq (reproduced)", room["raster2seq"], room["raster2seq_ci95"], style.GREY),
+             ("PlanFormer", room["planformer"], room["planformer_ci95"], style.HIGHLIGHT)]
+    fig, ax = plt.subplots(figsize=(10, 3.8))
+    ax.grid(axis="y", visible=False)
+    ax.grid(axis="x", visible=True)
+    for y, (name, value, ci, color) in enumerate(rows):  # Dots: the axis does not start at 0
+        if ci is not None:
+            ax.plot(ci, [y, y], color=color, linewidth=3.2 if name == "PlanFormer" else 2)
+        ax.plot(value, y, "o", color=color if ci else style.MID, markersize=9)
+        ax.text((ci[1] if ci else value) + 0.6, y, f"{value:.1f}", va="center", fontsize=10,
+                fontweight="bold" if name == "PlanFormer" else "normal")
+    ax.set_yticks(range(len(rows)), [name for name, *_ in rows])
+    for tick in ax.get_yticklabels():
+        tick.set_fontweight("bold" if tick.get_text() == "PlanFormer" else "normal")
+    ax.set_xlim(50, 95)
+    ax.set_ylim(-0.6, len(rows) - 0.4)
+    ax.set_xlabel(f"CubiCasa5K test Room F1 (%), 95 % intervals; published: {published.SOURCE}")
+    style.save(fig, out / "study_a_leaderboard")
+
+
 def per_image_f1(predictions, records):
     """Room F1 (percent) of every test image with the official scorer, in record order."""
     from research.experiments.study_a_rooms import per_image
@@ -199,6 +225,7 @@ def main():
         result = json.loads(args.compare.read_text())
         plot_compare(result, args.out)
         plot_differences(result, args.out)
+        plot_leaderboard(result, args.out)
         if all((Path(run) / "predictions_test.json").is_file() for run in result["run_dirs"]):
             examples(result, args.out)
     print(f"figures -> {args.out}")

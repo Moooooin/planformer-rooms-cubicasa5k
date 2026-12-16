@@ -371,3 +371,57 @@ def test_dinov3_encoder_learning_rates_decay_by_layer():
         assert lr[id(params[name])] == pytest.approx(value), name
     heads = [n for n in params if not n.startswith("encoder.net.")]
     assert heads and all(lr[id(params[n])] == pytest.approx(top) for n in heads)
+
+
+def test_plan_inference_maps_back_and_respects_the_licence(tmp_path, monkeypatch):
+    """TU-ROOM-13 (M2): Any image size in, rooms in its own px; research_only refused in product."""
+    from trajanos.core.errors import LicenceViolation, NotFound
+    from trajanos.models.planformer import rooms_infer
+
+    # Official ResizeAndPad geometry: a 100 x 200 image -> 128 x 256 on the 256 frame, top 64
+    assert rooms_infer.frame_geometry(100, 200, 256) == (1.28, 1.28, 0, 64)
+    frame = rooms_infer.to_frame(np.zeros((100, 200), np.uint8), 256)
+    assert frame.shape == (256, 256, 3) and frame[:64].min() == 255 and frame[64:192].max() == 0
+
+    # A registered research_only model (rooms_smoke sizes) answers in research mode only
+    small_model(monkeypatch)
+    monkeypatch.setattr(trajanos.models.config, "DEVICE", torch.device("cpu"))
+    monkeypatch.setattr(rooms_infer, "DEVICE", torch.device("cpu"))
+    monkeypatch.setattr(registry, "MODEL_DIR", tmp_path)
+    monkeypatch.setattr(registry, "REGISTRY_PATH", tmp_path / "registry.json")
+    torch.manual_seed(0)
+    model = rooms.RoomNet("none", pretrained=False)
+    weights = tmp_path / "planformer_rooms" / "v1.pt"
+    weights.parent.mkdir()
+    torch.save(model.state_dict(), weights)
+    snapshot = orjson.loads(orjson.dumps(engine.config_snapshot() | SMOKE))  # As registered
+    registry.register_model("planformer_rooms", "v1", weights, {
+        "licence": "research_only", "data_licences": ["research_only"], "experiment": "rooms_smoke",
+        "backbone": "none", "decode": config.ROOM_DECODE, "config": snapshot})
+    monkeypatch.setattr(rooms_infer.engine, "config_snapshot", lambda: snapshot)
+    monkeypatch.setattr(registry, "PRODUCT_MODE", True)
+    with pytest.raises(NotFound, match="product mode"):  # No product_ok version to choose
+        rooms_infer.load_model()
+    with pytest.raises(LicenceViolation):  # Named explicitly: refused by its licence
+        rooms_infer.load_model("v1")
+    monkeypatch.setattr(registry, "PRODUCT_MODE", False)
+    loaded = rooms_infer.load_model()
+
+    # Perfect maps of a known plan: the decoded rooms land on the plan in image px
+    image, record = fake_plan(np.random.default_rng(1), 0)
+    big = cv2.resize(image, (512, 512), interpolation=cv2.INTER_NEAREST)  # 2x, square
+    maps = rooms.rasterise(record["rooms"], record["openings"])
+    monkeypatch.setattr(rooms, "predict", lambda m, x, tta: maps[None])
+    plan = rooms_infer.predict_plan(loaded, big)
+    assert plan["model"] == "planformer_rooms@v1" and len(plan["rooms"]) == len(record["rooms"])
+    def boxes(items, scale):
+        """Bounding boxes [x0, y0, x1, y1] of polygons times scale, sorted by x0."""
+        rows = [np.r_[np.min(r["polygon"], 0), np.max(r["polygon"], 0)] * scale for r in items]
+        return np.array(sorted(rows, key=lambda row: row[0]))
+
+    # The plan's rooms at 2x within 3 px (cells, decode rounding, the resize's half pixel)
+    assert np.abs(boxes(plan["rooms"], 1) - boxes(record["rooms"], 2)).max() <= 3
+    assert all(r["type"] in config.ROOM_CATEGORIES for r in plan["rooms"])
+    assert {o["type"] for o in plan["openings"]} == {"window", "door"}
+    with pytest.raises(InvalidInput, match="uint8"):
+        rooms_infer.predict_plan(loaded, big.astype(np.float32))
