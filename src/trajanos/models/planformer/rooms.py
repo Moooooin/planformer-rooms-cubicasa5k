@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 from scipy import ndimage
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 from torch.utils.data import DataLoader
 from torchvision.models import ConvNeXt_Tiny_Weights, convnext_tiny
 
@@ -65,6 +66,9 @@ MAPS = ("semantic", "boundary", "window", "door", "corner", "dx", "dy")
 OUT = CLASSES + len(MAPS) - 1  # Network logits: CLASSES semantic, then one per map after it
 DINOV3 = ("dinov3_vits16", "dinov3_vitb16")
 SHIFT = 4  # Fractional bits of the cv2 drawing calls (1 / 16 px)
+# Recompute activations in the backward pass where memory is short (18 GB unified on the Mac):
+# the same gradients (saved RNG state for stochastic depth), so not a training setting
+RECOMPUTE = DEVICE.type == "mps"
 PROXY_IOU = 0.5  # Stand-in scorer (tests, epoch logs): room match IoU, as the protocol
 PROXY_PX = 10.0  # Stand-in scorer: corner and opening endpoint tolerance, as the protocol
 PROXY_NAMES = ("room", "room_sem", "corner", "wd")
@@ -104,6 +108,10 @@ class Encoder(nn.Module):
                 for a, b in zip((3,) + dims[:-1], dims, strict=True)))
             self.taps, self.dims = (1, 2, 3, 4), dims[1:]
 
+    def recompute(self):
+        """True while training on a device with RECOMPUTE."""
+        return RECOMPUTE and self.training and torch.is_grad_enabled()
+
     def forward(self, x):
         """Maps [s4, s8, s16, s32] of images x [N, 3, H, W] in [0, 1] (H, W multiples of 32)."""
         if self.name in DINOV3:
@@ -112,7 +120,7 @@ class Encoder(nn.Module):
         x = (x - self.mean) / self.std
         out = []
         for i, layer in enumerate(self.net):
-            x = layer(x)
+            x = checkpoint(layer, x, use_reentrant=False) if self.recompute() else layer(x)
             if i in self.taps:
                 out.append(x)
         return out
@@ -152,7 +160,8 @@ class RoomNet(nn.Module):
         y = self.bottom(s32)
         for block, skip in zip(self.decoder, (s16, s8, s4, self.stem(x)), strict=True):
             y = F.interpolate(y, size=skip.shape[-2:], mode="bilinear", align_corners=False)
-            y = block(torch.cat([y, skip], dim=1))
+            y = torch.cat([y, skip], dim=1)
+            y = checkpoint(block, y, use_reentrant=False) if self.encoder.recompute() else block(y)
         y = self.head(y)  # [N, OUT, size / 2, size / 2]
         if y.shape[-1] != ROOM_FRAME:
             y = F.interpolate(y, size=(ROOM_FRAME, ROOM_FRAME), mode="bilinear",

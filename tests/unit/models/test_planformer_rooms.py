@@ -315,3 +315,18 @@ def test_entry_script_resumes_exactly_tunes_and_tests_once(rooms_run):
     with pytest.raises(InvalidInput, match="scored on test already"):
         rooms_run.run("--test")
     assert registry.model_meta("planformer_rooms", result["version"])["metrics"]["test"]
+
+
+def test_recompute_gives_identical_gradients(monkeypatch):
+    """TU-ROOM-08 (M2): Activation recompute (RECOMPUTE, used on MPS) leaves gradients unchanged."""
+    torch.manual_seed(0)
+    model = rooms.RoomNet("none", pretrained=False).train()
+    x = torch.rand(2, 3, 256, 256)
+
+    def grads(flag):
+        monkeypatch.setattr(rooms, "RECOMPUTE", flag)
+        model.zero_grad()
+        model(x).square().mean().backward()
+        return torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None])
+
+    assert torch.equal(grads(False), grads(True))
