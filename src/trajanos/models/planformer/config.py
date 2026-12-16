@@ -37,7 +37,7 @@ DINOV3_ARCH = {
     name: {"hidden_size": dim, "intermediate_size": 4 * dim, "num_attention_heads": dim // 64,
            "num_hidden_layers": 12, "patch_size": 16, "num_register_tokens": 4,
            "rope_theta": 100.0, "layer_norm_eps": 1e-5, "key_bias": False,
-           "use_gated_mlp": False}
+           "use_gated_mlp": False, "hidden_act": "gelu"}
     for name, dim in (("dinov3_vits16", 384), ("dinov3_vitb16", 768))
 }
 BACKBONE_DIR = MODEL_DIR / "backbones"  # Registered copies <name>.pth (sha256 in the run ledger)
