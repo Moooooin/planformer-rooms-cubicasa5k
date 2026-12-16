@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -36,7 +37,7 @@ FIGURES = PAPER_DIR / "figures"
 COMPARE = REPO / OUT  # study_a_rooms.py: the finalist's tested seeds against Raster2Seq
 OVERLAP_FILE = REPO / OVERLAP  # cubicasa_overlap.py: test layouts seen in train or val
 R2S_CPU = REPO / R2S_EVAL / "reproduction.json"  # raster2seq.py: reproduction on the local CPU
-R2S_GPU = REPO / R2S_RUNS / "eval_test_all_cuda" / "reproduction.json"  # Same, on the test GPU
+R2S_GPU = REPO / R2S_RUNS / "eval_test_all_cuda" / "reproduction.json"  # Same, on a CUDA GPU
 RUNS = REPO / MODEL_DIR / "planformer"  # Room run folders <experiment>-s<seed> (RUN_DIR default)
 FIGURE_SOURCE = REPO / "data" / "figures" / "rooms"  # research/figures/rooms.py --out default
 
@@ -46,7 +47,12 @@ CITE = {"HEAT": "chen2022heat", "PolyRoom": "liu2024polyroom", "FRI-Net": "xu202
         "RoomFormer": "yue2023roomformer"}
 BASELINES = {name: (key, tuple(published.table()[name][k] for k in OFFICIAL))
              for name, key in CITE.items()}
-R2S_TRAIN_HOURS = 35  # Raster2Seq training: two stages on one A6000 (its paper)
+# Raster2Seq cost as published (arXiv 2602.09016 v3): CubiCasa5K training 19.4 h pretraining +
+# 16 h semantic fine-tuning on one A6000 (Table 7); sampling time per image at batch 1 on one
+# A6000 (Table 14). Its parameter count is not published: the reproduction counts it
+R2S_TRAIN_HOURS = 35.4
+R2S_SAMPLING_S = 0.52
+R2S_GPU_NAME = "A6000"
 
 # Names of the official metrics: macro stems, table heads, prose
 STEMS = {"room_f1": "Room", "corner_f1": "Corner", "angle_f1": "Angle", "room_sem_f1": "Sem",
@@ -75,7 +81,7 @@ NO_TEST = "test (study\\_a\\_rooms.py)"
 NO_REPRO = "Raster2Seq reproduction (raster2seq.py)"
 NO_OVERLAP = "layout overlap (cubicasa\\_overlap.py)"
 NO_FINALIST = "finalist (study\\_a\\_finalist.py)"
-NO_GPU = "Raster2Seq eval on the test GPU"
+NO_GPU = "Raster2Seq reproduction on a GPU (raster2seq.py)"
 
 
 def read(path):
@@ -196,8 +202,23 @@ def finished(experiment, runs):
             "val": result["val"], "decode": result["decode"],
             "gain": tuning["objective"] - tuning["history"][0]["value"],  # [0]: ROOM_DECODE
             "hours": sum(e["minutes"] for e in epochs) / 60,  # Epoch + val time, per session
+            "gpu": trained_on(folder),
         }
     return out
+
+
+def trained_on(folder):
+    """Short name of the GPU that trained a run (environment.txt: "gpu" line, else nvidia-smi)."""
+    lines = (folder / "environment.txt").read_text().splitlines()
+    named = [line.removeprefix("gpu ") for line in lines[:3] if line.startswith("gpu ")]
+    found = named or re.findall(r"NVIDIA [A-Z0-9][\w-]*", "\n".join(lines[:40]))  # smi table
+    return found[0].removeprefix("NVIDIA ").split("-")[0] if found else "unknown GPU"
+
+
+def hours_by_gpu(rows):
+    """Mean training hours per seed on each GPU the seeds ran on, e.g. "0.8 h (A100)"."""
+    return ", ".join(f"{score(mean([r for r in rows if r['gpu'] == gpu], 'hours'))} h ({gpu})"
+                     for gpu in sorted({r["gpu"] for r in rows}))
 
 
 def mean(rows, key, metric=None):
@@ -240,8 +261,15 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released):
     m["ReproMaxDiff"] = f"{repro['max_abs_diff']:.1f}" if repro else pending(NO_REPRO)
     m["ReproGap"] = (precise(PUBLISHED - repro["room_f1"]) if repro else pending(NO_REPRO))
     m["ReproImages"] = str(repro["images"]) if repro else pending(NO_REPRO)
-    gpu_s = r2s_gpu["seconds"] / r2s_gpu["images"] if r2s_gpu else None
-    m["RsEvalMs"] = f"{1000 * gpu_s:.0f}" if r2s_gpu else pending(NO_GPU)
+    m["ReproGpuRoom"] = precise(r2s_gpu["room_f1"]) if r2s_gpu else pending(NO_GPU)
+    m["ReproGpuName"] = tex(r2s_gpu.get("gpu") or "CUDA GPU") if r2s_gpu else pending(NO_GPU)
+    m["ReproDeviceDelta"] = (signed(r2s_gpu["room_f1"] - repro["room_f1"]) if r2s_gpu and repro
+                             else pending(NO_GPU))
+    counted = r2s_gpu is not None and "parameters" in r2s_gpu
+    m["RsParams"] = score(r2s_gpu["parameters"] / 1e6) if counted else pending(NO_GPU)
+    m["RsSamplingMs"] = f"{1000 * R2S_SAMPLING_S:.0f}"
+    m["RsGpu"] = R2S_GPU_NAME
+    m["RsTrainHours"] = score(R2S_TRAIN_HOURS)
 
     # Layout overlap of the test split with train and val
     if overlap:
@@ -271,9 +299,11 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released):
     m["FinalistDate"] = finalist["decided_at"][:10] if finalist else pending(NO_FINALIST)
     own = val.get(name, {}) if finalist else {}
     m["DecodeGain"] = signed(mean(own.values(), "gain")) if own else pending("finalist val runs")
-    m["TrainHours"] = score(mean(own.values(), "hours")) if own else pending("finalist val runs")
-    hours = [r["hours"] for runs in val.values() for r in runs.values()]
-    m["TrainHoursMax"] = score(max(hours)) if hours else pending("val runs")
+    m["TrainHours"] = hours_by_gpu(list(own.values())) if own else pending("finalist val runs")
+    longest = max((r for runs in val.values() for r in runs.values()), key=lambda r: r["hours"],
+                  default=None)
+    m["TrainHoursMax"] = (f"{score(longest['hours'])} h ({longest['gpu']})" if longest
+                          else pending("val runs"))
     m["AblationSentence"] = ablation_sentence(val, compare is not None)
 
     # Test: the finalist's seeds against the reproduced Raster2Seq, paired by building cluster
@@ -353,6 +383,11 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released):
                        else pending(NO_TEST))
     m["PredictNoTta"] = (f"{1000 * mean(cost, 'predict_s_per_image_no_tta'):.1f}" if cost
                          else pending(NO_TEST))
+    m["PredictOneTta"] = (f"{1000 * mean(cost, 'predict_s_per_image_b1_tta'):.1f}" if cost
+                          else pending(NO_TEST))
+    m["PredictOneNoTta"] = (f"{1000 * mean(cost, 'predict_s_per_image_b1_no_tta'):.1f}" if cost
+                            else pending(NO_TEST))
+    m["Batch"] = str(cost[0]["batch"]) if cost else pending(NO_TEST)
     m["DecodeMs"] = f"{1000 * mean(cost, 'decode_s_per_image'):.1f}" if cost else pending(NO_TEST)
     m["DecodeWorkers"] = str(cost[0]["decode_workers"]) if cost else pending(NO_TEST)
     m["TestGpu"] = tex(cost[0]["gpu"]) if cost else pending(NO_TEST)
@@ -460,25 +495,26 @@ def robust_table(compare):
 
 
 def efficiency_table(compare, r2s_gpu, val, finalist):
-    """Parameters, FLOPs, inference time on the test GPU and training hours per seed."""
+    """Parameters, FLOPs, time per image at batch 1, training hours per seed, each with its GPU."""
     cost = compare["efficiency"] if compare else []
     own = val.get(finalist["experiment"], {}) if finalist else {}
-    hours = f"{score(mean(own.values(), 'hours'))} h" if own else pending("val runs")
-    lines = ["\\begin{tabular}{@{}lrrrrr@{}}", "\\toprule",
-             "Method & Params & GFLOPs & Predict & Decode & Training \\\\",
+    hours = hours_by_gpu(list(own.values())) if own else pending("val runs")
+    lines = ["\\begin{tabular}{@{}lrrrrl@{}}", "\\toprule",
+             "Method & Params & GFLOPs & Batch 1 & Decode & Training \\\\",
              " & (M) & per view & (ms/img) & (ms/img) & per seed \\\\", "\\midrule"]
-    for label, key in (("PlanFormer, 8 views", "predict_s_per_image_tta"),
-                       ("PlanFormer, 1 view", "predict_s_per_image_no_tta")):
+    for label, key in (("PlanFormer, 8 views", "predict_s_per_image_b1_tta"),
+                       ("PlanFormer, 1 view", "predict_s_per_image_b1_no_tta")):
         if cost:
             lines.append(f"{label} & {score(cost[0]['parameters'] / 1e6)} & "
                          f"{score(cost[0]['gflops_per_view'])} & {1000 * mean(cost, key):.1f} & "
                          f"{1000 * mean(cost, 'decode_s_per_image'):.1f} & {hours} \\\\")
         else:
             lines.append(f"{label} & \\multicolumn{{4}}{{c}}{{{pending('test')}}} & {hours} \\\\")
-    r2s = (f"\\multicolumn{{2}}{{c}}{{{1000 * r2s_gpu['seconds'] / r2s_gpu['images']:.0f}}}"
-           if r2s_gpu else f"\\multicolumn{{2}}{{c}}{{{pending('R2S on test GPU')}}}")
-    train = f"$\\approx${R2S_TRAIN_HOURS} GPU h"
-    lines += [f"Raster2Seq & -- & -- & {r2s} & {train} \\\\", "\\bottomrule",
+    # Raster2Seq: parameters counted by the reproduction; time and training as published, A6000
+    counted = r2s_gpu is not None and "parameters" in r2s_gpu
+    params = score(r2s_gpu["parameters"] / 1e6) if counted else pending(NO_GPU)
+    lines += [f"Raster2Seq & {params} & -- & {1000 * R2S_SAMPLING_S:.0f} & incl. & "
+              f"{score(R2S_TRAIN_HOURS)} h ({R2S_GPU_NAME}) \\\\", "\\bottomrule",
               "\\end{tabular}"]
     return lines
 
@@ -503,7 +539,7 @@ def val_table(val, finalist, done):
         five = float(np.mean([mean(rows, "val", k) for k in OFFICIAL]))
         lines.append(f"{label} & {len(runs)} & " + " & ".join(cells)
                      + f" & {score(five)} & {signed(mean(rows, 'gain'))} & "
-                     + f"{score(mean(rows, 'hours'))} \\\\")
+                     + f"{hours_by_gpu(list(rows))} \\\\")
     return lines + ["\\bottomrule", "\\end{tabular}"]
 
 

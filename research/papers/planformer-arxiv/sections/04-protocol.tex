@@ -47,7 +47,8 @@ and reproduces the official results file with a maximum absolute difference of
 \res{ReproMaxDiff} on every metric. The reproduced test F1 scores are \res{ReproRoom} Room,
 \res{ReproCorner} Corner, \res{ReproAngle} Angle, \res{ReproSem} Room semantic and
 \res{ReproWd} window and door (published: \res{PubRoom}, \res{PubCorner}, \res{PubAngle},
-\res{PubSem}, \res{PubWd}). PlanFormer reads the same exported images and is scored by the same
+\res{PubSem}, \res{PubWd}). The same evaluation on a GPU (\res{ReproGpuName}) gives
+\res{ReproGpuRoom} Room F1. PlanFormer reads the same exported images and is scored by the same
 code, so both methods share inputs, ground truth and evaluator. The comparator is the
 reproduced Raster2Seq. The published values are shown next to it and are never set against our
 own numbers.

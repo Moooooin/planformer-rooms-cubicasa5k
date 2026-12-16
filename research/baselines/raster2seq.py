@@ -56,6 +56,22 @@ VLM_BUDGET = {"calls_per_image": None, "seconds_per_image": None}  # Note: fixed
 FINE_TUNE_ALLOWED = False  # Note: True only after written clearance (OD-03 own plans, OD-04)
 
 _MODEL = {}  # "model", "args" -> the official model on DEVICE and its eval.py arguments
+# Parameter count in the official venv: the model as eval.py builds it from the given flags
+COUNT_SCRIPT = """
+import json, sys
+from datasets.discrete_tokenizer import DiscreteTokenizer
+from eval import get_args_parser
+from models import build_model
+args = get_args_parser().parse_args(sys.argv[1:])
+if args.disable_poly_refine:
+    args.with_poly_refine = False
+tokenizer = DiscreteTokenizer(args.num_bins, args.seq_len, add_cls=args.add_cls_token)
+args.vocab_size = len(tokenizer)
+model = build_model(args, train=False, tokenizer=tokenizer)
+print(json.dumps({"parameters": sum(p.numel() for p in model.parameters()),
+                  "trainable_parameters": sum(p.numel() for p in model.parameters()
+                                              if p.requires_grad)}))
+"""
 
 
 def require_research_mode():
@@ -73,6 +89,14 @@ def official_flags():
         if key not in ("dataset_root", "eval_set", "output_dir"):
             flags.append(f"--{key}" if value is True else f"--{key}={value}")
     return flags
+
+
+def count_parameters():
+    """All and trainable parameters of the official model, counted in its venv (COUNT_SCRIPT)."""
+    out = subprocess.run([str(R2S_PYTHON.absolute()), "-c", COUNT_SCRIPT, *official_flags()],
+                         cwd=R2S_DIR, check=True, capture_output=True, text=True,
+                         env=os.environ | SUBPROCESS_ENV)
+    return json.loads(out.stdout.strip().splitlines()[-1])
 
 
 def register_weights():
@@ -247,7 +271,8 @@ def reproduce_cubicasa(num_images=-1, device=DEVICE):
         "room_f1": ours["room_f1"], "published": PUBLISHED_ROOM_F1,
         "official_room_f1": 100 * official["room_f1"], "max_abs_diff": max_diff,
         "identical": bool(max_diff == 0.0), "images": ours["images"], "device": device,
-        "seconds": seconds, "commit": R2S_COMMIT, "revision": R2S_REVISION,
+        "gpu": torch.cuda.get_device_name() if device == "cuda" else None,
+        "seconds": seconds, **count_parameters(), "commit": R2S_COMMIT, "revision": R2S_REVISION,
         "preprocessing_hash": hash_bytes(DATASET_DIR / "coco" / "annotations" / "test.json"),
         "annotations_hash": hash_bytes(annotations_path), "output_dir": str(out_dir),
         "metrics": {},

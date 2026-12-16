@@ -334,6 +334,9 @@ def test_entry_script_resumes_exactly_tunes_and_tests_once(rooms_run):
     assert all(0 <= low <= high <= 100 for low, high in test["ci95"].values())
     assert set(test["variants"]) == {"no_tta", "default_decode"}
     assert test["efficiency"]["parameters"] > 0 and test["efficiency"]["gflops_per_view"] > 0
+    timed = [f"predict_s_per_image{s}_{v}" for s in ("", "_b1") for v in ("tta", "no_tta")]
+    assert all(test["efficiency"][key] > 0 for key in timed)  # Batch ROOM_BATCH and batch 1
+    assert test["efficiency"]["batch"] == config.ROOM_BATCH
     with pytest.raises(InvalidInput, match="scored on test already"):
         rooms_run.run("--test")
     assert registry.model_meta("planformer_rooms", result["version"])["metrics"]["test"]

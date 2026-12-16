@@ -49,7 +49,9 @@ the published 77.8 is only reached with centre-line ground truth (\cref{sec:data
 door scores in the literature are comparable only when the ground-truth variant is known.
 
 \paragraph{Reproduction gap.} The reproduced Room F1 is \res{ReproGap} points below the
-published 88.7. Our run used Raster2Seq's pure-PyTorch path on the CPU instead of its compiled
-CUDA operators, and whether this explains the gap is not verified. The paired comparison sets
-PlanFormer against the reproduced predictions, so the gap to the published value does not enter
-the difference.
+published 88.7. Our runs use the pure-PyTorch reference path of Raster2Seq's deformable
+attention instead of its compiled CUDA operator, with current library versions. On a GPU the
+same evaluation gives \res{ReproGpuRoom} (\res{ReproDeviceDelta} points against the CPU run);
+whether the compiled operator explains the remaining gap is not verified. The paired comparison
+sets PlanFormer against the reproduced predictions, so the gap to the published value does not
+enter the difference.

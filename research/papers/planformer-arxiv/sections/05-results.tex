@@ -116,18 +116,21 @@ same weights as the primary comparison.
   \centering\footnotesize
   \setlength\tabcolsep{3pt}
   \gentable{tab_efficiency}{efficiency (rooms\_compare.json)}
-  \caption{Cost on the test GPU and training cost. PlanFormer: mean over the tested seeds, decode
-    on CPU worker processes, training as wall clock per seed summed over epochs (validation
-    included). Raster2Seq: wall clock of its official evaluation per image on the same GPU,
-    including model loading and scoring. Its training time is taken from its paper (one A6000).}
+  \caption{Cost per image at batch 1 and training cost per seed. PlanFormer: mean over the tested
+    seeds on the test GPU (\res{TestGpu}), decode on CPU worker processes, training as wall clock
+    per seed summed over epochs (validation included), with the GPU of the seeds. Raster2Seq:
+    parameters counted from its released model; sampling time at batch 1 (decoding included)
+    and training time as published, both on one A6000~\cite{phung2026raster2seq}.}
   \label{tab:efficiency}
 \end{table}
 
 The room stage has \res{Params} million parameters and needs \res{Gflops} GFLOPs for one view,
 so \res{GflopsTta} GFLOPs per image with eight views (\cref{tab:efficiency}). On the test GPU
-(\res{TestGpu}) prediction takes \res{PredictTta} ms per image with eight views and
-\res{PredictNoTta} ms with one. The decode takes \res{DecodeMs} ms per image in wall-clock time
-with \res{DecodeWorkers} worker processes. Raster2Seq's official evaluation takes \res{RsEvalMs}
-ms per image on the same GPU, including its own scoring. Each PlanFormer seed of the finalist
-trained for \res{TrainHours} hours of wall-clock time, against about 35 GPU hours for
-Raster2Seq on an A6000. The two training times come from different GPUs.
+(\res{TestGpu}) one image at batch 1 takes \res{PredictOneTta} ms with eight views and
+\res{PredictOneNoTta} ms with one; at batch \res{Batch} the network needs \res{PredictTta} and
+\res{PredictNoTta} ms per image. The decode adds \res{DecodeMs} ms per image in wall-clock time
+with \res{DecodeWorkers} worker processes. Raster2Seq has \res{RsParams} million parameters and
+reports a sampling time of \res{RsSamplingMs} ms per image at batch 1 on an \res{RsGpu}, its
+decoding included; the two times come from different GPUs. Each PlanFormer seed of the
+finalist trained for \res{TrainHours} of wall-clock time, against \res{RsTrainHours} hours for
+Raster2Seq on one \res{RsGpu}.

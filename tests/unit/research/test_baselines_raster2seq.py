@@ -83,9 +83,12 @@ def test_protocol_reproduction_metadata(monkeypatch, tmp_path):
     (tmp_path / "checkpoints" / "cubicasa5k" / "config.json").write_text(json.dumps(config))
     commands = []
 
-    def fake_run(command, cwd, check, env):
+    def fake_run(command, cwd, check, env, capture_output=False, text=False):
         """Official eval.py stand-in: per-image JSONs and results.txt in --output_dir."""
         commands.append(command)
+        if command[1] == "-c":  # COUNT_SCRIPT with the official flags
+            counts = {"parameters": 40, "trainable_parameters": 16}
+            return raster2seq.subprocess.CompletedProcess(command, 0, json.dumps(counts), "")
         out_dir = tmp_path / "runs" / next(a for a in command if "--output_dir" in a).split("/")[-1]
         (out_dir / "jsons").mkdir(parents=True)
         predictions = gt_as_predictions(annotations)
@@ -113,6 +116,10 @@ def test_protocol_reproduction_metadata(monkeypatch, tmp_path):
     assert result["metrics"]["room"]["published"] == [89.3, 88.0, 88.7]
     assert set(result["metrics"]) == {"room", "corner", "angle", "room_sem", "window_door"}
     assert (tmp_path / "runs" / "eval_test_all_cpu" / "reproduction.json").is_file()
+
+    # Recorded with it: the official model's parameter counts, counted with the same flags
+    assert (result["parameters"], result["trainable_parameters"], result["gpu"]) == (40, 16, None)
+    assert commands[1][1] == "-c" and commands[1][3:] == raster2seq.official_flags()
 
 
 def test_vlm_variant_is_separate():

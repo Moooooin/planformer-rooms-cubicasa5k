@@ -139,22 +139,27 @@ def intervals(predictions, records, generator):
 
 
 def efficiency(model, images):
-    """Parameters, forward GFLOPs of one view and seconds per image of predict (TTA, no TTA)."""
+    """Parameters, forward GFLOPs of one view, seconds per image of predict at ROOM_BATCH and 1."""
+    # Batch 1 is the setting of Raster2Seq's published sampling time (its Table 14)
     x = torch.zeros(1, 3, *images.shape[1:3], device=DEVICE)
     with torch.no_grad(), FlopCounterMode(display=False) as counter:
         model.eval()(x)
     out = {"parameters": sum(p.numel() for p in model.parameters()),
            "gflops_per_view": counter.get_total_flops() / 1e9, "device": str(DEVICE),
-           "gpu": torch.cuda.get_device_name() if DEVICE.type == "cuda" else DEVICE.type}
+           "gpu": torch.cuda.get_device_name() if DEVICE.type == "cuda" else DEVICE.type,
+           "batch": ROOM_BATCH}
     for name, tta in (("tta", True), ("no_tta", False)):
-        rooms.predict(model, images[:ROOM_BATCH], tta)  # Warm-up (kernels, autotuning)
-        if DEVICE.type == "cuda":
-            torch.cuda.synchronize()
-        tick = time.perf_counter()
-        rooms.predict(model, images, tta)
-        if DEVICE.type == "cuda":
-            torch.cuda.synchronize()
-        out[f"predict_s_per_image_{name}"] = (time.perf_counter() - tick) / len(images)
+        for suffix, size in (("", ROOM_BATCH), ("_b1", 1)):
+            for i in range(0, ROOM_BATCH, size):  # Warm-up at the timed size (kernels, autotuning)
+                rooms.predict(model, images[i : i + size], tta)
+            if DEVICE.type == "cuda":
+                torch.cuda.synchronize()
+            tick = time.perf_counter()
+            for i in range(0, len(images), size):
+                rooms.predict(model, images[i : i + size], tta)
+            if DEVICE.type == "cuda":
+                torch.cuda.synchronize()
+            out[f"predict_s_per_image{suffix}_{name}"] = (time.perf_counter() - tick) / len(images)
     return out
 
 
