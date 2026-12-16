@@ -20,12 +20,27 @@ MODEL_PATH = MODEL_DIR / "planformer" / "planformer.pt"  # Weights of the latest
 QUALITY_PATH = MODEL_DIR / "planformer" / "quality.npz"  # OOD statistics (quality.py)
 DRIVE_DIR = DATA_DIR / "drive"  # Symlink to the Drive root on Colab; absent elsewhere
 
-# Backbone: DINOv3 loaded as the official README shows (torch.hub, source="local"); convnext_tiny
-# (torchvision, ImageNet-1k weights) trains before the DINOv3 terms are accepted; "none" = stem only
+# Backbone: DINOv3 from the Hugging Face Hub (transformers DINOv3ViTModel at a pinned revision;
+# gated: accept the licence on the model page, token in HF_TOKEN or the Colab secret HF_TOKEN);
+# convnext_tiny (torchvision, ImageNet-1k weights); "none" = stem only
 BACKBONE = "dinov3_vits16"  # Note: or "dinov3_vitb16", "convnext_tiny", "none"; confirm the model
 # id and licence on the model card (OD-05) before the first run and record both in the run ledger
-DINOV3_REPO = DATA_DIR / "vendor" / "dinov3"  # Clone; its hubconf needs torchmetrics and termcolor
-BACKBONE_DIR = MODEL_DIR / "backbones"  # DINOv3 weights as <name>.pth (torchvision uses its cache)
+DINOV3_HUB = {  # Model id and the commit of its Hub repository (model.safetensors, config.json)
+    "dinov3_vits16": ("facebook/dinov3-vits16-pretrain-lvd1689m",
+                      "114c1379950215c8b35dfcd4e90a5c251dde0d32"),
+    "dinov3_vitb16": ("facebook/dinov3-vitb16-pretrain-lvd1689m",
+                      "5931719e67bbdb9737e363e781fb0c67687896bc"),
+}
+# Architecture of each DINOv3 backbone (the official hub configs: 12 blocks, 4 register tokens,
+# RoPE base 100, LayerNorm eps 1e-5, no key bias); the Hub config must agree before weights load
+DINOV3_ARCH = {
+    name: {"hidden_size": dim, "intermediate_size": 4 * dim, "num_attention_heads": dim // 64,
+           "num_hidden_layers": 12, "patch_size": 16, "num_register_tokens": 4,
+           "rope_theta": 100.0, "layer_norm_eps": 1e-5, "key_bias": False,
+           "use_gated_mlp": False}
+    for name, dim in (("dinov3_vits16", 384), ("dinov3_vitb16", 768))
+}
+BACKBONE_DIR = MODEL_DIR / "backbones"  # Registered copies <name>.pth (sha256 in the run ledger)
 BACKBONE_LICENCE = "unknown"  # Until OD-05 is decided; the registry inherits it to PlanFormer
 # Note: convnext_tiny code and weights are BSD-3 (torchvision), trained on ImageNet-1k (OD-05)
 # Per branch: channels of every tapped map and the blocks whose outputs are fused, all at stride
@@ -258,7 +273,7 @@ ROOM_INPUT = 256  # Note: 256 = the Raster2Seq input; 512 = images_512.npy (sepa
 # Targets and scores always use the official 256-frame GT (annotations.json); the 512 crops
 # match that frame only to <= 1 px (ResizeAndPad floors the size, pads pad // 2)
 ROOM_UPSAMPLE = 2  # Network input side ROOM_FRAME * ROOM_UPSAMPLE, so thin walls survive
-ROOM_BACKBONE = "convnext_tiny"  # Note: or "dinov3_vits16", "dinov3_vitb16" (BACKBONE_DIR), "none"
+ROOM_BACKBONE = "convnext_tiny"  # Note: or "dinov3_vits16", "dinov3_vitb16" (DINOV3_HUB), "none"
 ROOM_STEM_DIM = 32  # Stride-2 RGB stem: the lateral at the output resolution
 ROOM_DEC_DIMS = (256, 192, 128, 64, 48)  # UNet decoder at strides 32, 16, 8, 4, 2 of the input
 ROOM_BOUNDARY_PX = 2  # cv2 thickness of the room edges in the boundary target (2: 3 px wide)
@@ -277,6 +292,9 @@ ROOM_BATCH = 16
 ROOM_WORKERS = 8  # Note: Colab A100 has 12 vCPUs; decode and tuning share them
 ROOM_LR = 2e-4  # Decoder and head; the pretrained encoder trains at ROOM_LR * ROOM_BACKBONE_LR
 ROOM_BACKBONE_LR = 0.5
+# DINOv3 encoders: block b of 12 at ROOM_LAYER_DECAY^(11 - b) on top (final norm as block 11,
+# embeddings below block 0), the usual ViT fine-tuning recipe (BEiT, ViTDet)
+ROOM_LAYER_DECAY = 0.75
 ROOM_WARMUP_STEPS = 500
 ROOM_CLIP_NORM = 1.0
 ROOM_TTA = True  # Probabilities averaged over the 8 dihedral transforms before decoding
@@ -431,7 +449,7 @@ CHECKPOINT_DIR = DATA_DIR / "checkpoints" / "planformer" / RUN_NAME
 MIRROR_DIR = DRIVE_DIR / "runs" / "planformer" / RUN_NAME  # Copies, made only if DRIVE_DIR exists
 # Run folder: settings.json, metrics.jsonl (one line per evaluated epoch), result.json, test.json
 RUN_DIR = Path(os.environ.get("TRAJANOS_RUN_DIR", MODEL_DIR / "planformer" / RUN_NAME))
-BACKBONE_WEIGHTS = BACKBONE_DIR / f"{BACKBONE}.pth"  # Downloaded after licence accept
+BACKBONE_WEIGHTS = BACKBONE_DIR / f"{BACKBONE}.pth"  # Copy of the loaded weights (registry)
 BACKBONE_LAYERS = BACKBONE_TAPS[BACKBONE]  # Fused blocks of BACKBONE (feature cache layout)
 TILE = IMAGE_SIZE  # Inference tiles at NATIVE_DPI share a batch with the global view: same size
 LOSS_WEIGHTS = {

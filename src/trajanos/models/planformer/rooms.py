@@ -45,6 +45,7 @@ from trajanos.models.planformer.config import (
     ROOM_LAMBDA_OFFSET,
     ROOM_LAMBDA_OPENING,
     ROOM_LAMBDA_SEMANTIC,
+    ROOM_LAYER_DECAY,
     ROOM_LR,
     ROOM_OPENING_PX,
     ROOM_OPENINGS,
@@ -367,13 +368,19 @@ def room_loss(out, target):
 
 
 def make_optimizer(model, total_steps):
-    """AdamW (pretrained encoder at ROOM_LR * ROOM_BACKBONE_LR) and its warm-up cosine schedule."""
+    """AdamW (pretrained encoder at ROOM_LR * ROOM_BACKBONE_LR, ViT blocks decayed), cosine."""
     pretrained = model.encoder.name != "none"
+    blocks = len(model.encoder.net.vit.blocks) if model.encoder.name in DINOV3 else 0
     groups = {}
     for name, p in model.named_parameters():
         lr = ROOM_LR * STAGES["rooms"]["lr"]
         if pretrained and name.startswith("encoder.net."):
             lr *= ROOM_BACKBONE_LR
+        if blocks and name.startswith("encoder.net."):  # Layer-wise decay of the ViT
+            parts = name.split(".")
+            b = int(parts[parts.index("blocks") + 1]) if "blocks" in parts else (
+                blocks - 1 if parts[3] == "norm" else -1)
+            lr *= ROOM_LAYER_DECAY ** (blocks - 1 - b)
         decay = p.ndim > 1 and not any(word in name for word in engine.NO_DECAY)
         groups.setdefault((lr, decay), []).append(p)
     optimizer = torch.optim.AdamW(

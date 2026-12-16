@@ -330,3 +330,22 @@ def test_recompute_gives_identical_gradients(monkeypatch):
         return torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None])
 
     assert torch.equal(grads(False), grads(True))
+
+
+def test_dinov3_encoder_learning_rates_decay_by_layer():
+    """TU-ROOM-11 (M2): DINOv3 room encoders train block b at the decayed rate, heads at ROOM_LR."""
+    model = rooms.RoomNet("dinov3_vits16", pretrained=False)
+    optimizer, _ = rooms.make_optimizer(model, 10)
+    lr = {id(p): g["initial_lr"] for g in optimizer.param_groups for p in g["params"]}  # Base
+    params = dict(model.named_parameters())
+    top = config.ROOM_LR * config.STAGES["rooms"]["lr"]
+    vit = top * config.ROOM_BACKBONE_LR
+    decay = config.ROOM_LAYER_DECAY
+    expected = {"encoder.net.vit.blocks.11.mlp.up_proj.weight": vit,
+                "encoder.net.vit.norm.weight": vit,
+                "encoder.net.vit.blocks.0.norm1.weight": vit * decay ** 11,
+                "encoder.net.vit.embeddings.patch_embeddings.weight": vit * decay ** 12}
+    for name, value in expected.items():
+        assert lr[id(params[name])] == pytest.approx(value), name
+    heads = [n for n in params if not n.startswith("encoder.net.")]
+    assert heads and all(lr[id(params[n])] == pytest.approx(top) for n in heads)

@@ -6,12 +6,12 @@ from torch import nn
 from torchvision.models import ConvNeXt_Tiny_Weights, convnext_tiny
 from torchvision.ops import roi_align
 
-from trajanos.core.errors import NotFound
+from trajanos.core.errors import InvalidInput
 from trajanos.models.planformer.config import (
     BACKBONE,
-    BACKBONE_DIR,
     BACKBONE_TAPS,
-    DINOV3_REPO,
+    DINOV3_ARCH,
+    DINOV3_HUB,
     FPN_DIMS,
     PATCH,
     PIXEL_MEAN,
@@ -43,26 +43,60 @@ class ConvNeXtTaps(nn.Module):
         return tuple(out)
 
 
+class DINOv3Taps(nn.Module):
+    """Hugging Face DINOv3 ViT parts with the get_intermediate_layers call of the official code."""
+
+    def __init__(self, vit):
+        """Patch and register embeddings, RoPE, blocks and final norm of a DINOv3ViTModel."""
+        super().__init__()
+        self.embeddings = vit.embeddings
+        self.rope = vit.rotary_emb
+        self.blocks = vit.model.layer
+        self.norm = vit.norm
+        self.prefix = 1 + vit.config.num_register_tokens  # Class token, then the register tokens
+
+    def get_intermediate_layers(self, x, n, reshape=True, return_class_token=True, norm=True):
+        """(map [N, C, H / 16, W / 16], class token [N, C]) per block in n, as the official call."""
+        h, w = x.shape[-2] // PATCH, x.shape[-1] // PATCH
+        tokens = self.embeddings(x)  # [N, prefix + h w, C]
+        position = self.rope(x)  # Patch-centre RoPE of this size (jittered only in train mode)
+        out = []
+        for i, block in enumerate(self.blocks):
+            tokens = block(tokens, position_embeddings=position)
+            if i in n:
+                y = self.norm(tokens) if norm else tokens
+                maps = y[:, self.prefix:].transpose(1, 2).reshape(len(x), -1, h, w)
+                out.append((maps, y[:, 0]))
+        return tuple(out)
+
+
+def dinov3(name, pretrained=True):
+    """DINOv3ViTModel of name: Hub weights at the pinned revision, all keys used, or untrained."""
+    from transformers import DINOv3ViTConfig, DINOv3ViTModel  # Only the DINOv3 branches need it
+
+    if not pretrained:  # Weights follow from a checkpoint (inference, tests)
+        return DINOv3ViTModel(DINOv3ViTConfig(**DINOV3_ARCH[name]))
+    repo, revision = DINOV3_HUB[name]
+    vit, info = DINOv3ViTModel.from_pretrained(repo, revision=revision, dtype=torch.float32,
+                                               output_loading_info=True)
+    wrong = {k: getattr(vit.config, k) for k, v in DINOV3_ARCH[name].items()
+             if getattr(vit.config, k) != v}
+    if wrong or any(info.values()):
+        raise InvalidInput(f"{repo}@{revision[:12]} is not the {name} of DINOV3_ARCH: config "
+                           f"{wrong}, loading {({k: v for k, v in info.items() if v})}")
+    return vit
+
+
 class Backbone(nn.Module):
     """Pretrained backbone giving its BACKBONE_TAPS block outputs as [N, C, H / 16, W / 16] maps."""
 
     def __init__(self, vit=None, name=BACKBONE, pretrained=True):
-        """Load the backbone as its official example shows; vit: a ready module (tests, scripts)."""
+        """DINOv3 (Hub) or ConvNeXt-T (torchvision) behind one interface; vit: a ready module."""
         super().__init__()
         if vit is not None:
             self.vit = vit
-        elif name in ("dinov3_vits16", "dinov3_vitb16"):
-            # README "Pretrained backbones (via PyTorch Hub)"; the weights file is loaded here,
-            # strict like the hub: its file:// download caches by file name, so a replaced file
-            # (other weights under the same name) would silently load the stale cached copy
-            weights = BACKBONE_DIR / f"{name}.pth"
-            if pretrained and not weights.is_file():
-                raise NotFound(f"{name} weights missing at {weights}: accept the DINOv3 licence "
-                               f"(OD-05) and place the checkpoint there")
-            self.vit = torch.hub.load(str(DINOV3_REPO), name, source="local", pretrained=False)
-            if pretrained:
-                state = torch.load(weights, map_location="cpu", weights_only=True)
-                self.vit.load_state_dict(state, strict=True)
+        elif name in DINOV3_HUB:
+            self.vit = DINOv3Taps(dinov3(name, pretrained))
         elif name == "convnext_tiny":
             weights = ConvNeXt_Tiny_Weights.IMAGENET1K_V1 if pretrained else None
             self.vit = ConvNeXtTaps(convnext_tiny(weights=weights))
@@ -73,7 +107,7 @@ class Backbone(nn.Module):
     def forward(self, x):
         """Layer maps (list of [N, C, H / 16, W / 16]) and pooled token [N, C] of x [N, 1, H, W]."""
         x = (x.expand(-1, 3, -1, -1) - self.mean) / self.std  # Grey -> RGB without a copy
-        out = self.vit.get_intermediate_layers(  # H and W multiples of PATCH; RoPE takes any size
+        out = self.vit.get_intermediate_layers(  # H, W multiples of PATCH; RoPE takes any size
             x, n=self.taps, reshape=True, return_class_token=True, norm=True
         )
         return [o[0] for o in out], out[-1][1]
