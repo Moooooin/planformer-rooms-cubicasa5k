@@ -60,10 +60,11 @@ DATASETS = {
         "uses": ("test", "evaluation", "paper_figures"), "hash": None, "kind": "fixture",
         "group": "fixture", "source": "tests/fixtures/README.md, hand-checked"},
     "cubicasa5k": {
-        "path": DATA_DIR / "external" / "cubicasa5k", "licence": "research_only",
+        "path": DATA_DIR / "datasets" / "cubicasa5k_r2s", "licence": "research_only",
         "uses": ("training", "validation", "test", "evaluation"), "hash": None,
         "kind": "public", "group": "official_split",
-        "source": "CubiCasa5K (Kalervo et al. 2019); licence believed CC BY-NC 4.0, to verify"},
+        "source": "CubiCasa5K (Kalervo et al. 2019, Zenodo 2613548, CC BY-NC-SA 4.0) as "
+                  "Raster2Seq preprocesses it (research/datasets/cubicasa5k.py)"},
     "resbim": {
         "path": DATA_DIR / "external" / "resbim", "licence": "unknown",
         "uses": ("evaluation",), "hash": None, "kind": "public", "group": "building",

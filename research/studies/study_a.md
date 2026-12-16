@@ -40,6 +40,34 @@ pinned Raster2Seq checkout. The reproduced Raster2Seq value is reported next to 
 Non-inferiority margin 1.0 RoomF1 point; superiority if the lower bound of the paired 95 %
 interval of the difference is above 0. *Proposed, to freeze before the main runs (OD-06).*
 
+**Protocol facts (checked 16 Dec 2026 against the paper v3, the code at
+`d938188027cd4f2bed9f95c883e5cc6d80b507f5` and the checkpoints at
+`58e66d2887a581e4c9750a905872901ea92e4318`).**
+
+- **Room F1 88.7 is geometry only.** Raster2Seq's room-type-aware "Room Semantic" F1 is 63.8, and
+  its window and door F1 is 77.8 (RoomFormer: 63.0 and 78.5).
+  - Published test P/R/F1: Room 89.3 / 88.0 / 88.7, Corner 61.0 / 57.8 / 59.4, Angle 38.4 / 36.4 / 37.4.
+  - Room Semantic and window and door F1 are reported as secondary metrics next to the primary
+    one, never instead of it.
+- **Scoring frame.** Everything is scored on the 256 × 256 resized and padded frame
+  (`ResizeAndPad`), with the classes Outdoor, Kitchen, Living Room, Bed Room, Bath, Entry,
+  Storage, Garage, Undefined, Window and Door.
+  - A room counts when its mask IoU is > 0.5. Matching is greedy: each GT room takes its best
+    prediction.
+  - A corner counts within 10 px; an angle counts within 5° at a matched corner.
+  - Precision and recall are averaged per scene, and F1 is computed from those averages.
+- **Data.** The official preprocessing (`data_preprocess/cubicasa5k/run.sh`) defines the test
+  images; both methods read the same exported files (`research/datasets/cubicasa5k.py`).
+- **PlanFormer's input.** It sees the same 256 × 256 image as Raster2Seq; it may upsample
+  internally. A variant that reads a 512 rendering of the same crop is reported separately, as
+  Raster2Seq's own 512 variant is.
+- **PlanFormer rooms.** They come from the dense room stage: room-type, boundary, corner and
+  opening maps, decoded into polygons and averaged over the 8 flips and rotations.
+  - Decoding parameters are tuned on val only.
+  - The query decoder (PF-20 to PF-26) remains the route for lines and annotations.
+- **Compute.** Raster2Seq's own training takes about 35 GPU hours (two stages on one A6000).
+  PlanFormer's budget per run is recorded next to it.
+
 ## Secondary metrics
 
 Polygon IoU, corner precision / recall, angle error, wall and opening precision / recall, missed
