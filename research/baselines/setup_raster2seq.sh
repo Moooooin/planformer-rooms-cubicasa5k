@@ -53,5 +53,6 @@ print(snapshot_download(repo, revision=revision, allow_patterns=patterns, local_
 EOF
 
 # Check: patched model code imports without the compiled ops
-(cd "$R2S_DIR" && "$PY" -c "import models.ops.modules, engine; print('raster2seq ready')" \
+# (MPLBACKEND=Agg: a notebook kernel exports its inline backend, which this venv does not have)
+(cd "$R2S_DIR" && MPLBACKEND=Agg "$PY" -c "import models.ops.modules, engine; print('raster2seq ready')" \
     2>&1 | tail -n 1)
