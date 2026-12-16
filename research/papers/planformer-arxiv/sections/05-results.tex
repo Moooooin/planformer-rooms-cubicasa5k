@@ -1,0 +1,133 @@
+% Results: the single test pass of the finalist's seeds (rooms_compare.json via make_tables.py).
+% Every number and every result-dependent sentence comes from generated/numbers.tex; the text
+% around them is written to hold for any outcome.
+\section{Results}\label{sec:results}
+
+\begin{table*}[t]
+  \centering\small
+  \gentable{tab_main}{main comparison (rooms\_compare.json)}
+  \caption{Official test F1 (\%) on the 509 CubiCasa5K test images. Raster2Seq, published: its
+    paper~\cite{phung2026raster2seq}. Raster2Seq, reproduced: its official code and released
+    checkpoint, scored with our scorer, which reproduces the official results file. PlanFormer:
+    mean of the finalist's three seeds. Brackets: 95\,\% intervals over building clusters. The
+    difference is PlanFormer minus the reproduced Raster2Seq with its paired interval. Room is the
+    primary metric. Window and door (W\&D) is scored against centre-line ground truth. The last
+    row uses the released rectangle ground truth and has no interval.}
+  \label{tab:main}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \genfigure[0.78\textwidth]{study_a_test}{test F1 figure (research/figures/rooms.py)}\\[0.6em]
+  \genfigure[0.78\textwidth]{study_a_differences}{difference figure (research/figures/rooms.py)}
+  \caption{Top: test F1 per official metric for PlanFormer (mean of three seeds) and the
+    reproduced Raster2Seq, each with its 95\,\% building-cluster interval, and Raster2Seq's
+    published values. Bottom: PlanFormer minus the reproduced Raster2Seq with the paired 95\,\%
+    interval. The dashed line marks the non-inferiority margin of $-1.0$, and the primary metric
+    is highlighted.}
+  \label{fig:test}
+\end{figure*}
+
+\subsection{Primary comparison}\label{sec:primary}
+
+\Cref{tab:main} lists the five official F1 scores and \cref{fig:test} shows them with their
+intervals. Averaged over the finalist's three seeds, PlanFormer reaches a geometry Room F1 of
+\res{PfRoom} on the 509 test images (95\,\% interval \res{PfRoomLow} to \res{PfRoomHigh}),
+against \res{ReproRoom} (\res{RsRoomLow} to \res{RsRoomHigh}) for the reproduced Raster2Seq. The
+paired difference is \res{DiffRoom} points, with a 95\,\% interval from \res{DiffRoomLow} to
+\res{DiffRoomHigh}. \res{DecisionSentence} \res{AbovePublishedSentence}
+
+\subsection{Secondary metrics}\label{sec:secondary}
+
+\res{SecondarySentence} These intervals are descriptive, and the claim rests on the primary
+metric alone. The individual differences are \res{DiffCorner} for Corner (\res{DiffCornerLow}
+to \res{DiffCornerHigh}), \res{DiffAngle} for Angle (\res{DiffAngleLow} to
+\res{DiffAngleHigh}), \res{DiffSem} for Room semantic (\res{DiffSemLow} to \res{DiffSemHigh})
+and \res{DiffWd} for window and door (\res{DiffWdLow} to \res{DiffWdHigh}). Against the released
+rectangle ground truth, window and door F1 is \res{PfWdReleased} for PlanFormer and
+\res{ReproWdReleased} for Raster2Seq.
+
+\begin{table}[t]
+  \centering\footnotesize
+  \setlength\tabcolsep{3pt}
+  \gentable{tab_published}{published baselines (make\_tables.py)}
+  \caption{CubiCasa5K test F1 (\%). Above the line: published values from Raster2Seq's
+    Table~1~\cite{phung2026raster2seq}, with -- for values not reported there. Below the line: scored by us with the
+    same evaluator on the same 509 images (PlanFormer: mean of three seeds).}
+  \label{tab:published}
+\end{table}
+
+\subsection{Against published numbers}\label{sec:published}
+
+\Cref{tab:published} places both scored methods next to the numbers that Raster2Seq reports for
+earlier methods on CubiCasa5K. Only the two rows below the line share inputs, ground truth and
+evaluator. The rows above it were copied, not reproduced, so a difference between a row above
+the line and one below it mixes the methods with any difference in protocol.
+
+\subsection{Seeds}\label{sec:seeds}
+
+\begin{table*}[t]
+  \centering\small
+  \gentable{tab_seeds}{per-seed table (rooms\_compare.json)}
+  \caption{Per seed of the finalist: test F1 (\%), the paired Room F1 difference to the
+    reproduced Raster2Seq with its 95\,\% interval, and the frozen rule applied to that seed
+    alone (descriptive). Mean: the pre-registered aggregation, decided by the same rule. SD:
+    standard deviation over the seeds.}
+  \label{tab:seeds}
+\end{table*}
+
+\Cref{tab:seeds} lists the three seeds one by one. Taken alone, \res{SeedsNonInferior} of
+\res{Seeds} seeds are non-inferior, and \res{SeedsSuperior} of them are superior. The standard deviation
+of Room F1 over the seeds is \res{PfRoomSd} points. The decision itself uses only the mean of
+the seeds, as pre-registered.
+
+\subsection{Pre-registered secondary analyses}\label{sec:robustness}
+
+\begin{table*}[t]
+  \centering\small
+  \gentable{tab_robust}{secondary analyses (rooms\_compare.json)}
+  \caption{Room F1 (\%) of PlanFormer (PF, mean of three seeds) and Raster2Seq (R2S) under the
+    pre-registered secondary analyses, all from the same test pass and descriptive. Unseen
+    layouts: test images whose layout does not occur in train or val. Overlap filter and room
+    IoU 0.75 (unofficial) change the evaluator for both methods. The last two rows change only
+    PlanFormer's inference with the same weights and have no paired interval.}
+  \label{tab:robust}
+\end{table*}
+
+\Cref{tab:robust} repeats the primary comparison under the five pre-registered analyses.
+
+\paragraph{Unseen layouts.} On the \res{UnseenTested} test images whose layout does not occur in
+the training or validation split, PlanFormer reaches \res{UnseenPf} and Raster2Seq
+\res{UnseenRs}, a difference of \res{UnseenDiff} points (\res{UnseenDiffLow} to
+\res{UnseenDiffHigh}). \res{UnseenSentence}
+
+\paragraph{Evaluator options.} Switching on Raster2Seq's overlap filter, and raising the room
+match threshold to an IoU of 0.75, changes the evaluator for both methods on the same
+predictions. The two middle rows of \cref{tab:robust} give the resulting comparisons.
+
+\paragraph{Inference variants.} With one view instead of eight, PlanFormer's Room F1 is
+\res{NoTta} (\res{NoTtaDelta} points relative to eight views). With the default decode instead of
+the tuned one it is \res{DefaultDecode} (\res{DefaultDecodeDelta} points). Both rows use the
+same weights as the primary comparison.
+
+\subsection{Efficiency}\label{sec:efficiency}
+
+\begin{table}[t]
+  \centering\footnotesize
+  \setlength\tabcolsep{3pt}
+  \gentable{tab_efficiency}{efficiency (rooms\_compare.json)}
+  \caption{Cost on the test GPU and training cost. PlanFormer: mean over the tested seeds, decode
+    on CPU worker processes, training as wall clock per seed summed over epochs (validation
+    included). Raster2Seq: wall clock of its official evaluation per image on the same GPU,
+    including model loading and scoring. Its training time is taken from its paper (one A6000).}
+  \label{tab:efficiency}
+\end{table}
+
+The room stage has \res{Params} million parameters and needs \res{Gflops} GFLOPs for one view,
+so \res{GflopsTta} GFLOPs per image with eight views (\cref{tab:efficiency}). On the test GPU
+(\res{TestGpu}) prediction takes \res{PredictTta} ms per image with eight views and
+\res{PredictNoTta} ms with one. The decode takes \res{DecodeMs} ms per image in wall-clock time
+with \res{DecodeWorkers} worker processes. Raster2Seq's official evaluation takes \res{RsEvalMs}
+ms per image on the same GPU, including its own scoring. Each PlanFormer seed of the finalist
+trained for \res{TrainHours} hours of wall-clock time, against about 35 GPU hours for
+Raster2Seq on an A6000. The two training times come from different GPUs.

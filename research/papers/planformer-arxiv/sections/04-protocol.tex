@@ -1,0 +1,135 @@
+% Experimental protocol: research/studies/study_a.md (frozen 16 Dec 2026 and its amendment of the
+% same day), research/datasets/cubicasa5k.py, research/benchmarks/floorplan_eval.py,
+% research/baselines/raster2seq.py, research/experiments/{study_a_finalist,planformer_rooms,
+% study_a_rooms,cubicasa_overlap}.py. Reported as frozen; nothing here is reinterpreted.
+\section{Experimental Protocol}\label{sec:protocol}
+
+\subsection{Data and scoring}\label{sec:data}
+
+We build CubiCasa5K~\cite{kalervo2019cubicasa5k} from its release archive with Raster2Seq's
+official preprocessing (\texttt{run.sh} at the pinned commit), which splits multi-plan images
+into single plans, and export every split through Raster2Seq's own test-mode data loader. The
+export re-reads every test image, and the first 100 training and validation images, through a
+fresh official loader and stops on any difference in image or ground truth. As scored, the
+splits hold 5,253 training, 503 validation and 509 test images. The Raster2Seq paper's counts of
+5,267, 503 and 511 count image files, 16 of which have no annotation and are never loaded by
+the official code. The 509 test images come from 398 buildings.
+
+Everything is scored in the $256\times256$ frame of the official \texttt{ResizeAndPad}
+transform (aspect ratio kept, white padding), with the classes Outdoor, Kitchen, Living Room,
+Bed Room, Bath, Entry, Storage, Garage, Undefined, Window and Door. A predicted room matches a
+ground-truth room at a mask IoU above 0.5, greedily: each ground-truth room takes its best
+prediction. A corner counts within 10\,px and an angle within $5^\circ$ at a matched corner.
+Room semantic F1 additionally requires the room type to agree. Predicted rooms with fewer than
+three corners or an area below 100\,px$^2$ are dropped, and no overlap filter is applied.
+Precision and recall are averaged per image, and each F1 is computed from these two averages.
+We report the five official F1 scores: Room, Corner, Angle, Room semantic, and window and door.
+The published Room F1 of Raster2Seq, 88.7, is geometry only. Its room-type-aware Room semantic
+F1 is 63.8.
+
+\paragraph{Window and door ground truth.}
+Raster2Seq's released preprocessing stores doors and windows as rectangles, and the evaluator
+compares only their first two points. Against this released ground truth the released Raster2Seq
+checkpoint reaches a window and door F1 of \res{ReproWdReleased}. With the rectangles turned
+into centre lines (a conversion the preprocessing code provides but the released script switches
+off) it reaches \res{ReproWd}, which matches the published 77.8. We therefore score window and
+door F1 against centre lines and report the released variant next to it.
+
+\subsection{Reproduction of Raster2Seq}\label{sec:reproduction}
+
+We run Raster2Seq's official evaluation script with the flags of its released configuration, at
+code commit \texttt{d938188} and checkpoint revision \texttt{58e66d2}, on the \res{ReproImages}
+test images. Small patches, recorded with their diffs, were needed to run inference without the
+compiled CUDA operators and on current NumPy and Python. One of them fixes an upstream bug that
+paired saved room polygons with the wrong classes. None changes the scores of the official run.
+Our scorer (\texttt{floorplan\_eval.py}) calls Raster2Seq's own evaluator class image by image
+and reproduces the official results file with a maximum absolute difference of
+\res{ReproMaxDiff} on every metric. The reproduced test F1 scores are \res{ReproRoom} Room,
+\res{ReproCorner} Corner, \res{ReproAngle} Angle, \res{ReproSem} Room semantic and
+\res{ReproWd} window and door (published: \res{PubRoom}, \res{PubCorner}, \res{PubAngle},
+\res{PubSem}, \res{PubWd}). PlanFormer reads the same exported images and is scored by the same
+code, so both methods share inputs, ground truth and evaluator. The comparator is the
+reproduced Raster2Seq. The published values are shown next to it and are never set against our
+own numbers.
+
+\subsection{Pre-registration}\label{sec:prereg}
+
+The protocol of the room-stage comparison was frozen on 16 December 2026, before any test score
+of PlanFormer~\cite{nosek2018preregistration}. Its primary metric is geometry Room F1 of the
+selected configuration against the reproduced Raster2Seq on the same 509 test images. Corner,
+Angle, Room semantic, and window and door F1 are secondary, each with its paired interval, and
+none replaces the primary metric. PlanFormer is aggregated as the mean of its three seeds, and
+no configuration may train for more than Raster2Seq's 35 GPU hours per seed.
+
+The protocol was amended on the same day, after an independent audit of the pipeline and still
+before any PlanFormer test score. The primary metric, comparator, margin and selection rule did
+not change. The amendment tiers the claims (``outperforms'' only if the primary comparison is
+superior, ``on par'' if it is only non-inferior), records the rationale of
+the margin, enforces the finalist rule in code, merges buildings that share a layout into one
+bootstrap cluster, pre-registers five descriptive secondary analyses, and pins the software
+environment of every run.
+
+\subsection{Finalist selection on validation}\label{sec:finalist}
+
+The candidates are the three encoders, each a configuration with three seeds (42, 43 and 44,
+which set initialisation and data order). Among the candidates with three finished seeds, the
+one with the highest mean validation Room F1 (tuned decode, eight views) is the finalist.
+Within \res{Tie} point, the higher mean of the five official validation F1 scores decides. A
+script applies this rule to the finished runs and writes the finalist with the SHA-256 hash of
+each selected weight file, and the protocol requires that file to be committed before any test
+run. The test entry point refuses every other configuration, every seed outside the three and
+any other weights, and the comparison script accepts exactly the finalist's three seeds. All
+other configurations, including the ablations and a variant reading a 512\,px rendering, are
+evaluated on validation only (\cref{sec:ablations}). The finalist is \res{Finalist}
+(\res{FinalistLabel}), selected on \res{FinalistDate}.
+
+\subsection{Single test pass}\label{sec:testpass}
+
+Each seed of the finalist is scored on test once. Before scoring, the test entry point creates
+a marker file exclusively, so a second scoring of the same run fails, and it checks the
+registered weights against their hash and the decode settings against those tuned on
+validation. The same pass writes the pre-registered inference variants of the same weights (one
+view instead of eight, the default decode instead of the tuned one) and the efficiency
+measurements. A failed inference counts as an empty prediction and is never excluded.
+
+\subsection{Statistics and margin}\label{sec:statistics}
+
+Room F1 is a dataset-level statistic, so the bootstrap resamples units of the test set, not
+per-image F1 values. The unit is a building, since the floors of one house share its id, and
+buildings with a shared test layout (\cref{sec:overlap}) are merged into one cluster, which
+gives \res{Clusters} clusters. Each of \res{Replicates} replicates draws clusters with
+replacement, weights every image by the count of its cluster and recomputes both methods'
+precision, recall and F1 as the evaluator does, from weighted means of the per-image precision
+and recall. PlanFormer's F1 in a replicate is the mean of its three seeds. The 2.5th and 97.5th
+percentiles of the replicate differences form the paired 95\,\%
+interval~\cite{efron1979bootstrap,davison1997bootstrap}. Before resampling, the per-image scores
+of each method must reproduce its split-level F1 to $10^{-6}$, otherwise the script stops.
+
+PlanFormer is non-inferior when the lower bound of the interval is above $-1.0$ Room F1 point,
+and superior when it is above 0. The margin of 1.0 point was set below the half-width of
+Raster2Seq's own 95\,\% building interval on this test set, so it is about the smallest
+difference that 509 images resolve. In the final analysis that half-width is \res{RsRoomHalf}
+points.
+
+\subsection{Layout overlap}\label{sec:overlap}
+
+A lookup can solve part of the test split. For every test image we submit, as its prediction,
+the ground truth of each of the \res{LookupCandidates} training or validation images with the
+most similar room mask ($64\times64$ IoU) and score it with the official evaluator. A test
+layout counts as seen when the best lookup reaches a Room F1 of \res{LeakFone} or more. This
+holds for \res{SeenImages} of \res{TestImages} test images (\res{SeenPercent}\,\%), with the
+closest layout in the training split for \res{SeenTrain} and in the validation split for
+\res{SeenVal}. Because only the nearest candidates are scored, this count is a lower bound for
+an exhaustive lookup. The same test inside the test split finds \res{RepeatPairs} pairs of test
+images from different buildings with a shared layout (\res{RepeatImages} images in
+\res{RepeatGroups} groups), and these buildings form one bootstrap cluster. Both methods train
+on the official split, so seen layouts help both. The comparison is repeated on the
+\res{UnseenImages} unseen layouts.
+
+\subsection{Compute}\label{sec:compute}
+
+Raster2Seq trains in two stages for about 35 GPU hours on one A6000. Every PlanFormer run
+records its wall-clock time per epoch. On the test GPU we measure the parameters, the forward
+FLOPs of one view (counted by PyTorch's \texttt{FlopCounterMode}), and the prediction and
+decode time per image after a warm-up. Raster2Seq's official evaluation is timed on the same
+GPU.

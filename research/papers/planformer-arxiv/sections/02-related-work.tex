@@ -1,0 +1,43 @@
+% Related work: raster-to-vector floor plans, room reconstruction (HEAT, RoomFormer, PolyRoom,
+% FRI-Net, Raster2Seq), dense prediction backbones (ConvNeXt, DINOv3), evaluation practice.
+\section{Related Work}\label{sec:related}
+
+\paragraph{Raster-to-vector floor plans.}
+Liu et al.~\cite{liu2017raster} predict junction heatmaps with a CNN and assemble walls, doors
+and rooms with integer programming. CubiCasa5K~\cite{kalervo2019cubicasa5k} released annotated
+plans together with a multi-task network that predicts room and icon segmentation and junction
+heatmaps, followed by a heuristic vectorisation. Our room stage follows this dense route, but
+it decodes polygons from room-type, boundary and corner maps with a few settings tuned on
+validation instead of an optimisation over junctions.
+
+\paragraph{Room reconstruction as structured prediction.}
+A second line of work reconstructs rooms from density maps of indoor scans and was later
+evaluated on raster plans. Floor-SP~\cite{chen2019floorsp} solves a shortest-path problem per
+room, and MonteFloor~\cite{stekovic2021montefloor} searches room proposals with Monte Carlo tree
+search. HEAT~\cite{chen2022heat} detects corners and classifies the edges between them with a
+transformer. RoomFormer~\cite{yue2023roomformer} predicts rooms and their corners in one stage
+as two levels of queries, PolyRoom~\cite{liu2024polyroom} makes those queries room-aware, and
+FRI-Net~\cite{xu2024frinet} represents each room as an implicit function. Raster2Seq~\cite{phung2026raster2seq}
+casts the task as polygon sequence generation: an autoregressive
+transformer emits the corners of each room as discrete tokens with a room or opening class,
+separated by separator tokens. Its Table~1 reports HEAT, PolyRoom, FRI-Net and RoomFormer on
+CubiCasa5K next to its own result. We take those numbers from there (\cref{tab:published}) and
+reproduce only Raster2Seq.
+
+\paragraph{Dense prediction backbones.}
+ConvNeXt~\cite{liu2022convnext} modernises the ResNet design with choices taken from vision
+transformers and remains a common ImageNet-pretrained~\cite{russakovsky2015imagenet} encoder
+for dense tasks. DINOv3~\cite{simeoni2025dinov3} is a family of self-supervised vision
+transformers trained on a curated web-scale image set, with a focus on dense features. To use a
+plain ViT in a pyramid decoder we follow the simple feature pyramid of
+ViTDet~\cite{li2022vitdet}, and we fine-tune it with layer-wise learning-rate
+decay~\cite{bao2022beit}. The decoder is a UNet~\cite{ronneberger2015unet}, the masks use a Dice
+term~\cite{milletari2016vnet}, and the corner map uses the penalty-reduced focal loss of
+CornerNet and CenterNet~\cite{law2018cornernet,zhou2019objects}.
+
+\paragraph{Evaluation practice.}
+Pre-registration fixes the analysis before the data that decides it is
+seen~\cite{nosek2018preregistration}. We pre-register the primary metric, the margin, the selection rule
+and the statistics, and we resample whole test buildings in the
+bootstrap~\cite{efron1979bootstrap,davison1997bootstrap}, because the floors of one house and repeated layouts
+are not independent images.

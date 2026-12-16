@@ -1,0 +1,50 @@
+% The only result-dependent sentences of the paper, each written once per outcome of the frozen
+% decision (research/studies/study_a.md, amendment of 16 Dec 2026). make_tables.py sets
+% \resDecisionCode from rooms_compare.json; \ClaimSelect (preamble.tex) prints the matching
+% variant, and a pending marker while the comparison is missing. Argument order:
+% {superior: "outperforms"} {non-inferior only: "matches within 1.0 point"} {neither: the gap}.
+
+% Abstract
+\newcommand\ClaimAbstract{\ClaimSelect
+  {The room stage outperforms the reproduced Raster2Seq on the primary metric, geometry Room F1:
+   \res{PfRoom} against \res{ReproRoom}, a paired difference of \res{DiffRoom} points
+   (95\,\% interval \res{DiffRoomLow} to \res{DiffRoomHigh}).}
+  {The room stage matches the reproduced Raster2Seq within 1.0 point of geometry Room F1, the
+   pre-registered margin: \res{PfRoom} against \res{ReproRoom}, a paired difference of
+   \res{DiffRoom} points (95\,\% interval \res{DiffRoomLow} to \res{DiffRoomHigh}). Superiority
+   is not shown.}
+  {Non-inferiority to the reproduced Raster2Seq is not shown: geometry Room F1 is \res{PfRoom}
+   against \res{ReproRoom}, a paired difference of \res{DiffRoom} points (95\,\% interval
+   \res{DiffRoomLow} to \res{DiffRoomHigh}), with the lower bound at or below the pre-registered
+   margin of $-1.0$.}}
+
+% Introduction, after the list of contributions
+\newcommand\ClaimIntro{\ClaimSelect
+  {On the primary metric the room stage outperforms the reproduced Raster2Seq, with a geometry
+   Room F1 of \res{PfRoom} against \res{ReproRoom} (paired difference \res{DiffRoom}, 95\,\%
+   interval \res{DiffRoomLow} to \res{DiffRoomHigh}). This is the only claim of the paper. The
+   secondary metrics, the single seeds and the unseen layouts are reported as descriptive
+   analyses (\cref{sec:results}).}
+  {On the primary metric the room stage matches the reproduced Raster2Seq within the
+   pre-registered margin of 1.0 point, with a geometry Room F1 of \res{PfRoom} against
+   \res{ReproRoom} (paired difference \res{DiffRoom}, 95\,\% interval \res{DiffRoomLow} to
+   \res{DiffRoomHigh}), but it does not show superiority. This is the only claim of the paper.
+   The secondary metrics, the single seeds and the unseen layouts are reported as descriptive
+   analyses (\cref{sec:results}).}
+  {On the primary metric the room stage does not show non-inferiority to the reproduced
+   Raster2Seq: its geometry Room F1 is \res{PfRoom} against \res{ReproRoom} (paired difference
+   \res{DiffRoom}, 95\,\% interval \res{DiffRoomLow} to \res{DiffRoomHigh}). We report this
+   negative result as the outcome of the pre-registered comparison, together with the
+   descriptive analyses (\cref{sec:results}).}}
+
+% Conclusion, first sentence
+\newcommand\ClaimConclusion{\ClaimSelect
+  {Under an identical protocol, a dense model with a deterministic decode outperforms the
+   reproduced Raster2Seq on CubiCasa5K geometry Room F1, by \res{DiffRoom} points (95\,\%
+   interval \res{DiffRoomLow} to \res{DiffRoomHigh}).}
+  {Under an identical protocol, a dense model with a deterministic decode matches the reproduced
+   Raster2Seq on CubiCasa5K geometry Room F1 within 1.0 point (difference \res{DiffRoom},
+   95\,\% interval \res{DiffRoomLow} to \res{DiffRoomHigh}), without showing superiority.}
+  {Under an identical protocol, a dense model with a deterministic decode does not reach
+   non-inferiority to the reproduced Raster2Seq on CubiCasa5K geometry Room F1 (difference
+   \res{DiffRoom}, 95\,\% interval \res{DiffRoomLow} to \res{DiffRoomHigh}).}}

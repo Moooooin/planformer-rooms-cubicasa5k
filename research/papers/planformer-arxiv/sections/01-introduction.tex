@@ -1,0 +1,54 @@
+% Introduction: the task, why a protocol-identical comparison, contributions, the claim (variant).
+\section{Introduction}\label{sec:introduction}
+
+Most floor plans exist only as raster images: scans of paper drawings, exports from drawing
+software and pictures in listings. Before such a plan can be checked, edited or simulated, its
+rooms have to become polygons with a type. CubiCasa5K~\cite{kalervo2019cubicasa5k} is the
+standard public benchmark for this step on real plans, and Raster2Seq~\cite{phung2026raster2seq}
+reports the highest Room F1 on it, 88.7 on the official test split. A literature check on
+16 December 2026 found no later method that reports a higher CubiCasa5K Room F1 under this
+protocol.
+
+The methods behind the recent progress predict polygons directly. HEAT classifies candidate
+edges between detected corners~\cite{chen2022heat}, RoomFormer decodes rooms and their corners as
+two levels of queries~\cite{yue2023roomformer}, PolyRoom and FRI-Net refine this with room-aware
+queries and room-wise implicit functions~\cite{liu2024polyroom,xu2024frinet}, and Raster2Seq
+generates the corners of every room as a token sequence with an autoregressive transformer. Its
+training takes about 35 GPU hours on one A6000. Dense prediction, the route of the earlier
+raster-to-vector work~\cite{liu2017raster,kalervo2019cubicasa5k}, has to our knowledge not been
+compared with these decoders under the same inputs and scorer, with a current pretrained
+encoder.
+
+Such a comparison is easy to get wrong. Room F1 on CubiCasa5K depends on the preprocessing that
+crops and resizes each plan, on the matching rules of the evaluator and on the ground-truth
+variant of doors and windows. While reproducing Raster2Seq we found that its released
+preprocessing stores doors and windows as rectangles, while the published window and door F1
+corresponds to centre lines (\cref{sec:protocol}). A comparison with numbers copied from another
+paper inherits every such difference. So we compare against a reproduction: we run Raster2Seq's
+official code with its released checkpoint, score its predictions and ours with the same
+evaluator on the same images, and fix the comparison before any test score of our model
+exists. The protocol was frozen on 16 December 2026 and amended on the same day after an
+independent audit of the pipeline, still before any test score.
+
+The contributions are the following.
+\begin{itemize}
+  \setlength\itemsep{0.2em}
+  \item \textbf{A dense room stage} (\cref{sec:method}). A ConvNeXt-T or DINOv3 encoder and a
+    UNet decoder predict room-type, boundary, window, door and corner maps at the evaluation
+    frame. A deterministic decode with ten settings tuned on validation only turns the maps,
+    averaged over eight dihedral views, into typed room polygons and opening segments.
+  \item \textbf{A reproduction of Raster2Seq with an identical scorer} (\cref{sec:protocol}).
+    Our scorer calls Raster2Seq's own evaluator and reproduces its official results file with
+    a maximum absolute difference of \res{ReproMaxDiff}. We also document the window and door
+    ground-truth discrepancy.
+  \item \textbf{A pre-registered, single-pass test comparison} (\cref{sec:protocol}). One
+    finalist is selected on validation by a rule that the code enforces, its three seeds are
+    scored on test once, and a paired bootstrap over building clusters decides with a
+    non-inferiority margin of 1.0 Room F1 point.
+  \item \textbf{A layout-overlap analysis of the official split} (\cref{sec:overlap}).
+    \res{SeenImages} of the 509 test layouts can be solved by looking up a training or
+    validation ground truth, and \res{RepeatPairs} pairs of test images from different
+    buildings share a layout. The comparison is repeated on the unseen layouts.
+\end{itemize}
+
+\ClaimIntro

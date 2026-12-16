@@ -83,7 +83,7 @@ def main():
     f1 = sorted((r["lookup_room_f1"] for r in result["rows"]), reverse=True)
     print(f"{len(result['seen'])} of {result['images']} test layouts seen in train or val "
           f"(lookup Room F1 >= {LEAK_F1}); top lookup F1s {[round(v, 1) for v in f1[:12]]}; "
-          f"{len(result['test_pairs'])} layouts repeated across test buildings")
+          f"{len(result['test_pairs'])} test pairs share a layout across buildings")
     print(f"-> {args.out}")
 
 

@@ -1,0 +1,13 @@
+# LaTeX build output (latexmk writes everything to build/)
+build/
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+# The PDF stays out of git until the submitted version is committed
+*.pdf
+!figures/*.pdf

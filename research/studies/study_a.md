@@ -74,7 +74,7 @@ pipeline; the primary metric, comparator, margin and selection rule are unchange
   - `study_a_rooms.py` requires exactly the finalist's `RUN_SEEDS`.
   - Every other configuration, including ablations and the 512 input variant, is reported on val
     only.
-- **Clusters.** 14 test layouts repeat in another test building (`research/experiments/
+- **Clusters.** 14 pairs of test images (24 images) repeat a layout across test buildings (`research/experiments/
   cubicasa_overlap.py`: the ground truth of one test image, submitted as the other's prediction,
   reaches Room F1 ≥ 90). Those buildings form one bootstrap cluster, and the per-run intervals
   in `test.json` resample buildings as well.

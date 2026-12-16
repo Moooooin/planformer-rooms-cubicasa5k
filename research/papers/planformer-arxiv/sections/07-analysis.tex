@@ -1,0 +1,55 @@
+% Analysis and failure cases: the example figure (chosen by rank, research/figures/rooms.py) and
+% the failure modes the decode has by construction. No observed rate is stated by hand.
+\section{Analysis and Failure Cases}\label{sec:analysis}
+
+\begin{figure*}[t]
+  \centering
+  \genfigure[0.7\textwidth]{study_a_examples}{example figure (research/figures/rooms.py)}
+  \caption{Four test images chosen by rank of the per-image Room F1 difference between PlanFormer
+    (first seed) and the reproduced Raster2Seq: from top to bottom the highest difference, the
+    median, the lower quartile and the lowest difference. Columns: plan, ground truth, Raster2Seq, PlanFormer.
+    Room polygons are filled grey, openings drawn as thick grey lines, and the per-image Room F1
+    is printed in the corner.}
+  \label{fig:examples}
+\end{figure*}
+
+\paragraph{Examples.} \Cref{fig:examples} shows four test images. They are chosen by the rank of
+the per-image Room F1 difference between the two methods, not by inspection, so the figure
+contains the image that is worst for PlanFormer relative to Raster2Seq as well as the one that
+is best.
+
+\paragraph{Failure modes of the decode.} The decode has fixed failure modes that follow from its
+construction and that the tuned settings can only shift.
+\begin{itemize}
+  \setlength\itemsep{0.1em}
+  \item \textbf{Merged rooms.} A room exists only as a connected interior component. Where the
+    boundary map has a gap between two rooms, they merge into one component and one polygon,
+    which matches neither ground-truth room at an IoU above 0.5 unless one of them covers most
+    of the merged area. The watershed split separates them only where both are deeper than its
+    seed depth.
+  \item \textbf{Split rooms.} A spurious boundary across a room cuts it into two components.
+    The regrowth closes the band along the cut but does not join the parts.
+  \item \textbf{One type per room.} A room takes the majority type of its pixels. If the
+    semantic map divides a room between two types, the room gets one of them, which Room
+    semantic F1 counts as a miss while Room F1 does not.
+  \item \textbf{Oblique walls.} Only edges within a few degrees of an axis are straightened.
+    Oblique and curved walls keep the vertices of the simplified contour, and their corners
+    depend on the Douglas-Peucker tolerance.
+  \item \textbf{Touching openings.} An opening is the long axis of its component's rectangle,
+    so two openings that touch in the mask become one segment.
+  \item \textbf{Small rooms.} Rooms below 100\,px$^2$ in the $256\times256$ frame are dropped by
+    the decode and by the evaluator, for both methods.
+\end{itemize}
+
+\paragraph{What Room F1 measures.} The primary metric counts a room when its geometry matches,
+whatever its type. Raster2Seq's published Room F1 of 88.7 is of this kind, while its
+room-type-aware Room semantic F1 is 63.8. A method can therefore gain on one of the two and lose
+on the other, and we report both for that reason. The same holds for doors and windows, where
+the published 77.8 is only reached with centre-line ground truth (\cref{sec:data}). Window and
+door scores in the literature are comparable only when the ground-truth variant is known.
+
+\paragraph{Reproduction gap.} The reproduced Room F1 is \res{ReproGap} points below the
+published 88.7. Our run used Raster2Seq's pure-PyTorch path on the CPU instead of its compiled
+CUDA operators, and whether this explains the gap is not verified. The paired comparison sets
+PlanFormer against the reproduced predictions, so the gap to the published value does not enter
+the difference.

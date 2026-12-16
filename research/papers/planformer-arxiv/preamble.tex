@@ -1,0 +1,106 @@
+% Preamble of the PlanFormer room-stage paper: layout, fonts, packages, the result macros and the
+% pending-value guard. Loaded by main.tex right after \documentclass.
+
+% Layout: two columns on A4 with neutral margins (no conference style file)
+\usepackage[a4paper, top=20mm, bottom=22mm, left=17mm, right=17mm, columnsep=7mm]{geometry}
+
+% Fonts and text (pdflatex; newtx ships with TeX Live and arXiv)
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{newtxtext, newtxmath}
+\usepackage{microtype}
+
+% Tables, figures, colour
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{adjustbox}
+\usepackage{xcolor}
+\definecolor{pending}{RGB}{190,0,0}
+
+% Citations: BibTeX with natbib, numeric
+\usepackage[numbers, sort&compress]{natbib}
+
+% Links and cross-references (hyperref late, cleveref after it)
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise, noabbrev]{cleveref}
+
+%% ===========================================================================
+%% DRAFT / FINAL SWITCH AND PENDING VALUES
+%% Draft (default): every \pending{...} prints a red marker and a warning, and the
+%% title block shows how many the last run had. Final (make final, or \def\PaperFinal{}
+%% at the top of main.tex): every \pending{...} is a compile error, so no value that
+%% is not in the frozen result files can reach the submitted paper.
+%% ===========================================================================
+\newif\ifPaperFinal
+\ifdefined\PaperFinal \PaperFinaltrue \fi
+
+\newcounter{pending}
+\newcommand\pendingLastRun{?}% Overwritten from the .aux file of the previous run
+
+\NewDocumentCommand\pending{m}{%
+  \stepcounter{pending}%
+  \ifPaperFinal
+    \PackageError{paper}{Pending value in the final build: \detokenize{#1}}%
+      {Generate it from the frozen result files (README.md) or remove the reference.}%
+  \else
+    \PackageWarning{paper}{Pending value: \detokenize{#1}}%
+  \fi
+  \textcolor{pending}{\textbf{[pending:}~#1\textbf{]}}}
+
+\makeatletter
+\AtEndDocument{%
+  \immediate\write\@auxout{\gdef\string\pendingLastRun{\the\value{pending}}}%
+  \ifnum\value{pending}>0
+    \PackageWarningNoLine{paper}{\the\value{pending} pending value(s) in this draft}%
+  \fi}
+\makeatother
+
+% Draft note in the date field under the author (empty in the final build; \maketitle sets the
+% date as its own paragraph, so the note must not start with \\)
+\newcommand\DraftNote{%
+  \ifPaperFinal\else
+    {\small\textcolor{pending}{\textbf{Draft}: \pendingLastRun{} pending value(s) in the last
+    run. The final build stops while any is left.}}%
+  \fi}
+
+% Framed placeholder for a table or figure whose input does not exist yet
+\NewDocumentCommand\pendingbox{m}{%
+  \fcolorbox{pending}{white}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{%
+    \centering\rule{0pt}{3em}\pending{#1}\rule[-2em]{0pt}{0pt}}}}
+
+%% ===========================================================================
+%% FROZEN RESULTS (written by make_tables.py, never by hand)
+%% \res{Name}: the value of \resName from generated/numbers.tex; a pending marker while
+%%   the macro does not exist. make_tables.py itself writes \pending{...} for every
+%%   value whose input file is still missing.
+%% \gentable{tab_x}{what}: generated/tab_x.tex (a booktabs tabular, scaled down only if it is
+%%   wider than the column or page), else a placeholder.
+%% \genfigure[width]{name}{what}: figures/name.pdf, else a placeholder.
+%% \ClaimSelect{superior}{non-inferior only}{neither}: the variant of the frozen decision
+%%   (\resDecisionCode: 2, 1, 0; 9 or undefined while the comparison is missing).
+%% ===========================================================================
+\IfFileExists{generated/numbers.tex}{\input{generated/numbers.tex}}{}
+
+\NewDocumentCommand\res{m}{%
+  \ifcsname res#1\endcsname
+    \csname res#1\endcsname
+  \else
+    \pending{#1 (generated/numbers.tex)}%
+  \fi}
+
+\NewDocumentCommand\gentable{mm}{%
+  \IfFileExists{generated/#1.tex}%
+    {\begin{adjustbox}{max width=\linewidth}\input{generated/#1.tex}\end{adjustbox}}%
+    {\pendingbox{#2}}}
+
+\NewDocumentCommand\genfigure{O{\linewidth}mm}{%
+  \IfFileExists{figures/#2.pdf}{\includegraphics[width=#1]{figures/#2.pdf}}{\pendingbox{#3}}}
+
+\newcommand\ClaimSelect[3]{%
+  \ifcsname resDecisionCode\endcsname
+    \ifcase\csname resDecisionCode\endcsname\relax
+      #3\or #2\or #1\else \pending{frozen decision of the comparison}\fi
+  \else
+    \pending{frozen decision of the comparison}%
+  \fi}
