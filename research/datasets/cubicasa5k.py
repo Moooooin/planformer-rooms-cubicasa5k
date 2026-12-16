@@ -14,13 +14,16 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
-R2S_DIR = REPO / "data" / "vendor" / "raster2seq"  # Official code at R2S_COMMIT (gitignored)
+# TRAJANOS_DATA_DIR as trajanos.config (Colab: the local disk), else the repo's data/ folder; the
+# Raster2Seq checkout lives there (research/baselines/setup_raster2seq.sh, floorplan_eval.R2S_DIR)
+DATA_DIR = Path(os.environ.get("TRAJANOS_DATA_DIR", REPO / "data"))
+R2S_DIR = DATA_DIR / "vendor" / "raster2seq"  # Official code at R2S_COMMIT (gitignored)
 R2S_PYTHON = R2S_DIR / ".venv" / "bin" / "python"  # Separate venv (research/baselines)
 R2S_COMMIT = "d938188027cd4f2bed9f95c883e5cc6d80b507f5"
 PREPROCESS = R2S_DIR / "data_preprocess" / "cubicasa5k"  # run.sh and its scripts
 PATCHES = Path(__file__).with_name("cubicasa5k_patches.md")  # Its diff blocks, applied once
-OUT_DIR = REPO / "data" / "datasets" / "cubicasa5k_r2s"
-RAW_DIR = REPO / "data" / "raw" / "cubicasa5k" / "cubicasa5k"  # Unzipped root with train.txt
+OUT_DIR = DATA_DIR / "datasets" / "cubicasa5k_r2s"
+RAW_DIR = DATA_DIR / "raw" / "cubicasa5k" / "cubicasa5k"  # Unzipped root with train.txt
 ZIP_NAME = "cubicasa5k.zip"  # Zenodo record 2613548, next to the unzipped root
 ZIP_SIZE = 5_469_495_706  # Bytes
 ZIP_MD5 = "0ce0b203d1e3c125b51087b219bd23b9"  # Listed by the Zenodo record
