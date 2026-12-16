@@ -38,7 +38,21 @@ Official RoomF1 on the CubiCasa5K test split, computed by the official evaluatio
 pinned Raster2Seq checkout. The reproduced Raster2Seq value is reported next to the published
 88.7 and is the comparator; an own metric is never set against the published number.
 Non-inferiority margin 1.0 RoomF1 point; superiority if the lower bound of the paired 95 %
-interval of the difference is above 0. *Proposed, to freeze before the main runs (OD-06).*
+interval of the difference is above 0. **Frozen 16 Dec 2026 (OD-06, Study A part)**, before any
+PlanFormer test score:
+
+- **Primary:** geometry Room F1 (the published 88.7 is geometry only) of the PlanFormer
+  configuration against the reproduced Raster2Seq 88.48 on the same 509 test images.
+- **Secondary:** Room Semantic, Corner, Angle, window and door F1 (centre-line GT, the released
+  variant alongside), each with its paired interval; none replaces the primary.
+- **Selection rule:** among the configurations with three finished seeds, the highest mean val
+  Room F1 (the tuned decode) is the finalist; within 0.1 point the higher mean of the five official
+  val F1s decides. Only the finalist's three seeds are scored on test, each once.
+- **Aggregation:** PlanFormer = mean of its three seeds in every bootstrap replicate.
+- **Budget:** GPU hours per run are recorded; no configuration exceeds Raster2Seq's 35 GPU hours
+  (seeds counted separately). A 512 px input variant is reported in its own row, never selected.
+- **Code:** `research/experiments/study_a_rooms.py` (paired grouped bootstrap, 10,000
+  replicates over 398 test buildings; a house's floors are resampled together).
 
 **Protocol facts (checked 16 Dec 2026 against the paper v3, the code at
 `d938188027cd4f2bed9f95c883e5cc6d80b507f5` and the checkpoints at
@@ -108,10 +122,10 @@ reported plainly.
 
 ## Tasks
 
-- [ ] **STA-01** `M0` Pin the Raster2Seq checkout, checkpoint hash, preprocessing and evaluation code and record them here
+- [x] **STA-01** `M0` Pin the Raster2Seq checkout, checkpoint hash, preprocessing and evaluation code and record them here · 16 Dec 2026: Protocol facts above
 - [ ] **STA-02** `M1` Confirm the licence classes of CubiCasa5K and ResBIM in research/datasets/registry.py before first use
 - [ ] **STA-03** `M2` Run EXP-A1 on validation, then test; report the reproduction gap to 88.7 before any comparison
-- [ ] **STA-04** `M2` Freeze this protocol: primary metric, margin, variant-selection rule, compute budget per variant (OD-06)
+- [x] **STA-04** `M2` Freeze this protocol: primary metric, margin, variant-selection rule, compute budget per variant (OD-06) · 16 Dec 2026: frozen for the room stage on CubiCasa5K (above); KD variants (EXP-A5, EXP-A6) keep the same rule
 - [ ] **STA-05** `M2` Pin the VLM refinement version and budget in research/baselines/raster2seq.py before EXP-A2
 - [ ] **STA-06** `M3` Run EXP-A2 and EXP-A4 to EXP-A6 from frozen configurations as far as sound; freeze the runs
 - [ ] **STA-07** `M3` Select the PlanFormer variant on validation by the frozen rule, then evaluate it once on test
