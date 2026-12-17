@@ -36,6 +36,8 @@ GENERATED = PAPER_DIR / "generated"
 FIGURES = PAPER_DIR / "figures"
 COMPARE = REPO / OUT  # study_a_rooms.py: the finalist's tested seeds against Raster2Seq
 OVERLAP_FILE = REPO / OVERLAP  # cubicasa_overlap.py: test layouts seen in train or val
+CEILING_FILE = REPO / "data" / "runs" / "study_a" / "evaluator_ceiling.json"  # Ground truth
+# scored as its own prediction (research/experiments/evaluator_ceiling.py), no model involved
 R2S_CPU = REPO / R2S_EVAL / "reproduction.json"  # raster2seq.py: reproduction on the local CPU
 R2S_GPU = REPO / R2S_RUNS / "eval_test_all_cuda" / "reproduction.json"  # Same, on a CUDA GPU
 RUNS = REPO / MODEL_DIR / "planformer"  # Room run folders <experiment>-s<seed> (RUN_DIR default)
@@ -249,9 +251,23 @@ def layout_groups(pairs):
     return len(parent), len({root(i) for i in parent})
 
 
-def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released):
+def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, ceiling=None):
     """Macro name (letters only, prefixed res in TeX) -> TeX value or pending marker."""
     m = {}
+
+    # Evaluator ceiling on test: the ground truth as its own prediction (no model involved)
+    no_ceiling = pending("evaluator ceiling (evaluator\\_ceiling.py)")
+    top = ceiling["test"] if ceiling else None
+    for k, s in STEMS.items():
+        m[f"Ceil{s}"] = precise(top["f1"][k]) if top else no_ceiling
+    m["CeilRepeated"] = (score(100 * top["repeated_vertices"] / top["vertices"]) if top
+                         else no_ceiling)
+    for k, s in (("corner_f1", "Corner"), ("angle_f1", "Angle")):
+        both = top and compare and repro
+        m[f"PfShare{s}"] = (score(100 * compare["metrics"][k]["planformer"] / top["f1"][k])
+                            if both else pending(NO_TEST))
+        m[f"RsShare{s}"] = (score(100 * reproduced(repro, k) / top["f1"][k]) if top and repro
+                            else no_ceiling)
 
     # Protocol constants (study_a_rooms.py, study_a_finalist.py)
     m["Margin"] = f"{MARGIN:.1f}"
@@ -662,10 +678,11 @@ if __name__ == "__main__":
 
     # Macros and tables
     GENERATED.mkdir(exist_ok=True)
-    macros = numbers(compare, overlap, finalist, repro, r2s_gpu, val, released)
+    macros = numbers(compare, overlap, finalist, repro, r2s_gpu, val, released,
+                     read(CEILING_FILE))
     write("numbers", [f"\\newcommand\\res{k}{{{v}}}" for k, v in macros.items()],
           ["rooms_compare.json", "cubicasa_overlap.json", "study_a_finalist.json",
-           "reproduction.json", "run folders"])
+           "reproduction.json", "evaluator_ceiling.json", "run folders"])
     write("tab_main", main_table(compare, repro, released),
           ["rooms_compare.json", "reproduction.json", "test.json"])
     write("tab_published", published_table(compare, repro),

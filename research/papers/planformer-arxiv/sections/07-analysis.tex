@@ -18,6 +18,17 @@ the per-image Room F1 difference between the two methods, not by inspection, so 
 contains the image that is worst for PlanFormer relative to Raster2Seq as well as the one that
 is best.
 
+\paragraph{Evaluator ceiling.} Submitted as its own prediction, the test ground truth reaches
+a Room F1 of \res{CeilRoom}, a Corner F1 of \res{CeilCorner} and an Angle F1 of \res{CeilAngle}
+under the official evaluator (\texttt{evaluator\_ceiling.py}; no model is involved). Every
+ground-truth room repeats at least one vertex (\res{CeilRepeated}\,\% of all test vertices), and
+a repeated vertex is a ground-truth corner that no second predicted corner can match, so Corner
+and Angle F1 stay far below 100 for every method, the published numbers included. Measured
+against these ceilings, PlanFormer reaches \res{PfShareCorner}\,\% of the attainable Corner F1
+and \res{PfShareAngle}\,\% of the attainable Angle F1, Raster2Seq \res{RsShareCorner}\,\% and
+\res{RsShareAngle}\,\%. Both methods are scored on the same ground truth, so the comparison is
+unaffected.
+
 \paragraph{Failure modes of the decode.} The decode has fixed failure modes that follow from its
 construction and that the tuned settings can only shift.
 \begin{itemize}
