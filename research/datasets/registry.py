@@ -47,6 +47,11 @@ DATASETS = {
         "path": DATA_DIR / "datasets" / "synthetic_candidates_v1", "licence": "product_ok",
         "uses": USES, "hash": None, "kind": "synthetic", "group": "building",
         "source": "research/generator, candidate level (DAGN, Study B)"},
+    "synthetic_rooms_v1": {
+        "path": DATA_DIR / "datasets" / "synthetic_rooms_v1", "licence": "product_ok",
+        "uses": USES, "hash": None, "kind": "synthetic", "group": "building",
+        "source": "research/generator floor plans in the cubicasa5k_r2s layout "
+                  "(research/datasets/synthetic_rooms.py), room stage"},
     "change_cases_v1": {
         "path": DATA_DIR / "datasets" / "change_cases_v1", "licence": "product_ok",
         "uses": ("test", "evaluation", "paper_figures"), "hash": None, "kind": "synthetic",
