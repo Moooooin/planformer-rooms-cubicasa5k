@@ -90,7 +90,8 @@ REFERENCES = {
 METRIC_NAMES = {"room_f1": "Room F1", "corner_f1": "Corner F1", "angle_f1": "Angle F1",
                 "room_sem_f1": "Room Semantic F1", "window_door_f1": "Window & door F1"}
 CHECK_LABELS = {"overlap_filter": "Raster2Seq's overlap filter switched on",
-                "room_iou_0.75": "stricter room match (unofficial)"}
+                "room_iou_0.75": "stricter room match (unofficial)",
+                "raster2seq_cuda": "Raster2Seq's evaluation run on a GPU instead of the CPU"}
 VARIANT_LABELS = {"no_tta": "one view instead of the eight dihedral views",
                   "default_decode": "untuned default decode instead of the val-tuned one"}
 
@@ -411,7 +412,10 @@ def model_card(run, seeds, compare, overlap, config):
         for k, v in compare["checks"].items())
     variant_rows = "\n".join(
         f"| {VARIANT_LABELS.get(k, k)} | {num(test['variants'][k][primary])} | "
-        f"{num(compare['variants_room_f1'][k])} |" for k in test["variants"])
+        f"{num(compare['variants_room_f1'][k])} | "
+        f"{num(compare['variants'][k]['difference'], 2, True)} "
+        f"{interval(compare['variants'][k]['difference_ci95'], 2, True)} |"
+        for k in test["variants"])
     secondary = (
         f"## Unseen layouts\n\n"
         f"On the {compare['unseen']['images']} test images whose layout is not in train or val, "
@@ -424,7 +428,8 @@ def model_card(run, seeds, compare, overlap, config):
         f"{check_rows}\n\n"
         f"## Inference variants\n\n"
         f"The same weights with one inference step changed, {METRIC_NAMES[primary]}:\n\n"
-        f"| Variant | These weights | Mean of {n_seeds} seeds |\n|---|---:|---:|\n"
+        f"| Variant | These weights | Mean of {n_seeds} seeds | Difference to Raster2Seq "
+        f"[95 % CI] |\n|---|---:|---:|---:|\n"
         f"{variant_rows}\n\n"
         f"## Efficiency\n\n"
         f"{cost['parameters']} parameters and {num(cost['gflops_per_view'])} GFLOPs per view. "

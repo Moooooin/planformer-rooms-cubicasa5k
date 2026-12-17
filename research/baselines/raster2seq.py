@@ -234,18 +234,20 @@ def to_eval_format(output, image_id):
             "openings": [item for item in items if len(item["polygon"]) == 2]}
 
 
-def reproduce_cubicasa(num_images=-1, device=DEVICE):
+def reproduce_cubicasa(num_images=-1, device=DEVICE, split="test"):
     """Reproduce the published CubiCasa5K protocol; our reproduced RoomF1 with metadata."""
+    # split "val": the same official evaluation on val, the like-for-like reference for val
+    # results (published values exist for test only)
     require_research_mode()
     data_registry.dataset("cubicasa5k", "evaluation")  # Use and licence checks
     subset = "all" if num_images < 0 else num_images
-    out_dir = (RUN_DIR / f"eval_test_{subset}_{device}").resolve()
-    annotations_path = DATASET_DIR / "test" / "annotations.json"
+    out_dir = (RUN_DIR / f"eval_{split}_{subset}_{device}").resolve()
+    annotations_path = DATASET_DIR / split / "annotations.json"
 
     # Official evaluation (tools/eval_cc5k.sh) in its venv, with the pinned checkpoint file
     command = [
         str(R2S_PYTHON.absolute()), "eval.py", *official_flags(),
-        f"--dataset_root={(DATASET_DIR / 'coco').resolve()}", "--eval_set=test",
+        f"--dataset_root={(DATASET_DIR / 'coco').resolve()}", f"--eval_set={split}",
         f"--checkpoint={(CHECKPOINT_DIR / R2S_CHECKPOINT / 'checkpoint.pth').resolve()}",
         f"--output_dir={out_dir}", f"--device={device}", f"--num_subset_images={num_images}",
         f"--num_workers={EVAL_WORKERS}",
@@ -259,6 +261,7 @@ def reproduce_cubicasa(num_images=-1, device=DEVICE):
     # The same saved predictions through our scorer, on the same (first num_images) test images
     predictions = [to_eval_format(json.loads(file.read_text()), int(file.stem))
                    for file in sorted((out_dir / "jsons").glob("*.json"))]
+    (out_dir / "predictions.json").write_text(json.dumps(predictions))  # All images, one file
     annotations = json.loads(annotations_path.read_text())
     if num_images > 0:
         annotations["images"] = sorted(annotations["images"], key=lambda i: i["index"])[:num_images]
@@ -268,12 +271,13 @@ def reproduce_cubicasa(num_images=-1, device=DEVICE):
 
     # Side by side: official run, our scoring of its predictions, published
     result = {
-        "room_f1": ours["room_f1"], "published": PUBLISHED_ROOM_F1,
+        "room_f1": ours["room_f1"], "split": split,
+        "published": PUBLISHED_ROOM_F1 if split == "test" else None,
         "official_room_f1": 100 * official["room_f1"], "max_abs_diff": max_diff,
         "identical": bool(max_diff == 0.0), "images": ours["images"], "device": device,
         "gpu": torch.cuda.get_device_name() if device == "cuda" else None,
         "seconds": seconds, **count_parameters(), "commit": R2S_COMMIT, "revision": R2S_REVISION,
-        "preprocessing_hash": hash_bytes(DATASET_DIR / "coco" / "annotations" / "test.json"),
+        "preprocessing_hash": hash_bytes(DATASET_DIR / "coco" / "annotations" / f"{split}.json"),
         "annotations_hash": hash_bytes(annotations_path), "output_dir": str(out_dir),
         "metrics": {},
         "window_door_centre_lines": [centre[f"window_door_{k}"] for k in ("precision", "recall",
@@ -285,7 +289,7 @@ def reproduce_cubicasa(num_images=-1, device=DEVICE):
         result["metrics"][metric] = {
             "official": [100 * official[f"{name}_{kind}"] for kind in ("prec", "rec", "f1")],
             "ours": [ours[f"{metric}_{kind}"] for kind in ("precision", "recall", "f1")],
-            "published": [p, r, f1],
+            "published": [p, r, f1] if split == "test" else None,
         }
     (out_dir / "reproduction.json").write_text(json.dumps(result, indent=2))
     return result
@@ -317,11 +321,12 @@ def fine_tune(train_cases, settings):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Official CubiCasa5K evaluation of Raster2Seq")
-    parser.add_argument("--images", type=int, default=-1, help="First N test images, -1 = all")
+    parser.add_argument("--images", type=int, default=-1, help="First N images, -1 = all")
     parser.add_argument("--device", default=DEVICE, help="cpu, mps or cuda")
+    parser.add_argument("--split", default="test", choices=("test", "val"))
     cli = parser.parse_args()
 
-    result = reproduce_cubicasa(cli.images, cli.device)
+    result = reproduce_cubicasa(cli.images, cli.device, cli.split)
     print(json.dumps({k: v for k, v in result.items() if k != "metrics"}, indent=2))
     for metric, rows in result["metrics"].items():
         line = "  ".join(f"{k} {'/'.join(f'{v:.2f}' for v in rows[k])}" for k in rows)

@@ -89,12 +89,16 @@ the seeds, as pre-registered.
   \caption{Room F1 (\%) of PlanFormer (PF, mean of three seeds) and Raster2Seq (R2S) under the
     pre-registered secondary analyses, all from the same test pass and descriptive. Unseen
     layouts: test images whose layout does not occur in train or val. Overlap filter and room
-    IoU 0.75 (unofficial) change the evaluator for both methods. The last two rows change only
-    PlanFormer's inference with the same weights and have no paired interval.}
+    IoU 0.75 (unofficial) change the evaluator for both methods. Raster2Seq run on a GPU: the
+    same official evaluation on a CUDA GPU instead of the CPU run that is the comparator. The
+    last two rows change only PlanFormer's inference, with the same weights. Every row is paired
+    by building cluster; the intervals hold the three trained models fixed (seed variation is
+    in \cref{tab:seeds}).}
   \label{tab:robust}
 \end{table*}
 
-\Cref{tab:robust} repeats the primary comparison under the five pre-registered analyses.
+\Cref{tab:robust} repeats the primary comparison under the pre-registered analyses, and
+against the same Raster2Seq evaluation run on a GPU.
 
 \paragraph{Unseen layouts.} On the \res{UnseenTested} test images whose layout does not occur in
 the training or validation split, PlanFormer reaches \res{UnseenPf} and Raster2Seq
@@ -103,12 +107,15 @@ the training or validation split, PlanFormer reaches \res{UnseenPf} and Raster2S
 
 \paragraph{Evaluator options.} Switching on Raster2Seq's overlap filter, and raising the room
 match threshold to an IoU of 0.75, changes the evaluator for both methods on the same
-predictions. The two middle rows of \cref{tab:robust} give the resulting comparisons.
+predictions. The two middle rows of \cref{tab:robust} give the resulting comparisons. On
+validation, the overlap filter leaves PlanFormer's Room, Room semantic and Corner F1 unchanged,
+since its decode returns rooms that do not overlap.
 
 \paragraph{Inference variants.} With one view instead of eight, PlanFormer's Room F1 is
 \res{NoTta} (\res{NoTtaDelta} points relative to eight views). With the default decode instead of
 the tuned one it is \res{DefaultDecode} (\res{DefaultDecodeDelta} points). Both rows use the
-same weights as the primary comparison.
+same weights as the primary comparison and are paired against Raster2Seq like it, so they show
+whether the comparison holds with a single view or without the tuned decode.
 
 \subsection{Efficiency}\label{sec:efficiency}
 

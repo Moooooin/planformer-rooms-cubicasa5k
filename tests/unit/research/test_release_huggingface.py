@@ -143,6 +143,8 @@ def release(tmp_path, monkeypatch):
         "checks": {"overlap_filter": paired_metrics(rng)["room_f1"],
                    "room_iou_0.75": paired_metrics(rng)["room_f1"]},
         "variants_room_f1": {"no_tta": rng.uniform(40, 95), "default_decode": rng.uniform(40, 95)},
+        "variants": {"no_tta": paired_metrics(rng)["room_f1"],
+                     "default_decode": paired_metrics(rng)["room_f1"]},
         "efficiency": [], "images": 7, "clusters": 6, "buildings": 7, "replicates": 10000,
         "wd_centre_lines": True, "raster2seq_eval": str(tmp_path / "r2s"),
     }

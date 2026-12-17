@@ -32,6 +32,8 @@ PUBLISHED = 88.7  # Raster2Seq's published Room F1 (paper v3, Table 10)
 BOOT_N = 10_000  # Replicates; each resamples test buildings (all floors of a house together)
 BOOT_SEED = 0
 R2S_EVAL = R2S_RUNS / "eval_test_all_cpu"  # reproduce_cubicasa() output: jsons/ per image
+R2S_ROOM_F1 = 88.48472389116412  # The frozen comparator (study_a.md): the reproduction in R2S_EVAL
+R2S_CUDA = R2S_RUNS / "eval_test_all_cuda"  # Same official evaluation on a GPU: sensitivity row
 OUT = DATA_DIR / "runs" / "study_a" / "rooms_compare.json"
 OVERLAP = DATA_DIR / "runs" / "study_a" / "cubicasa_overlap.json"  # cubicasa_overlap.py output
 # Robustness of the primary to the evaluator's options (both methods, same predictions):
@@ -108,6 +110,14 @@ def decision(metrics):
     return {"non_inferior": bool(low > -MARGIN), "superior": bool(low > 0)}
 
 
+def r2s_predictions(folder):
+    """Raster2Seq test predictions of an official run folder (predictions.json, else jsons/)."""
+    if (folder / "predictions.json").is_file():
+        return orjson.loads((folder / "predictions.json").read_bytes())
+    return [to_eval_format(json.loads(file.read_text()), int(file.stem))
+            for file in sorted((folder / "jsons").glob("*.json"))]
+
+
 def load_runs(run_dirs):
     """Test predictions per seed, checked against the committed finalist and its RUN_SEEDS."""
     runs = []
@@ -126,18 +136,21 @@ def load_runs(run_dirs):
     return runs
 
 
-def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP):
+def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP, cuda=None):
     """Point values, paired intervals of PlanFormer - Raster2Seq, the frozen decision, checks."""
     require_research_mode()
     generator = generator or np.random.default_rng(BOOT_SEED)
+    cuda = R2S_CUDA if cuda is None else cuda
     records = json.loads((ROOM_DATASET_DIR / "test" / "annotations.json").read_text())["images"]
     runs = load_runs(run_dirs)
     seen = json.loads(overlap.read_text())
 
     # Per-image scores of both methods; each must reproduce its split-level numbers exactly
-    r2s = [to_eval_format(json.loads(file.read_text()), int(file.stem))
-           for file in sorted((r2s_dir / "jsons").glob("*.json"))]
+    r2s = r2s_predictions(r2s_dir)
     reproduction = json.loads((r2s_dir / "reproduction.json").read_text())
+    if abs(reproduction["room_f1"] - R2S_ROOM_F1) > 1e-9:
+        raise InvalidInput(f"{r2s_dir} reproduced Room F1 {reproduction['room_f1']}; the frozen "
+                           f"comparator is the reproduction with {R2S_ROOM_F1} (study_a.md)")
     pr_r2s = per_image(r2s, records)
     pr_pf = [per_image(predictions, records) for _, _, predictions in runs]
     ones = np.ones((1, len(records)))
@@ -155,7 +168,8 @@ def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP):
     seeds = {name: paired([pr], pr_r2s, group, generator)
              for (name, _, _), pr in zip(runs, pr_pf, strict=True)}
 
-    # Secondary: layouts unseen in train and val; evaluator options; inference variants
+    # Secondary: layouts unseen in train and val; evaluator options; the same Raster2Seq
+    # evaluation on a GPU (when present); inference variants of the same weights, each paired
     keep = np.array([r["image_id"] not in set(seen["seen"]) for r in records])
     unseen = paired([pr[keep] for pr in pr_pf], pr_r2s[keep], group[keep], generator)
     checks = {}
@@ -163,8 +177,18 @@ def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP):
         pf = [per_image(predictions, records, **options) for _, _, predictions in runs]
         checks[check] = paired(pf, per_image(r2s, records, **options), group,
                                generator)[PRIMARY]
+    if (cuda / "reproduction.json").is_file():
+        checks["raster2seq_cuda"] = paired(pr_pf, per_image(r2s_predictions(cuda), records),
+                                           group, generator)[PRIMARY]
     variants = {k: float(np.mean([t["variants"][k][PRIMARY] for _, t, _ in runs]))
                 for k in runs[0][1]["variants"]}
+    variants_paired = {}
+    for k in runs[0][1]["variants"]:
+        pr = [per_image(orjson.loads((Path(d) / f"predictions_test_{k}.json").read_bytes()),
+                        records) for d in run_dirs]
+        variants_paired[k] = paired(pr, pr_r2s, group, generator)[PRIMARY]
+        if abs(variants_paired[k]["planformer"] - variants[k]) > 1e-6:
+            raise InvalidInput(f"{k}: per-image scores do not reproduce the variant in test.json")
     return {
         "experiment": runs[0][1]["experiment"], "runs": [name for name, _, _ in runs],
         "run_dirs": [str(Path(d).resolve()) for d in run_dirs],
@@ -173,7 +197,7 @@ def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP):
         "above_published": bool(metrics[PRIMARY]["planformer_ci95"][0] > PUBLISHED),
         "seeds": {name: {"metrics": m, **decision(m)} for name, m in seeds.items()},
         "unseen": {"metrics": unseen, "images": int(keep.sum()), **decision(unseen)},
-        "checks": checks, "variants_room_f1": variants,
+        "checks": checks, "variants_room_f1": variants, "variants": variants_paired,
         "efficiency": [t["efficiency"] for _, t, _ in runs],
         "images": len(records), "clusters": int(group.max() + 1),
         "buildings": int(buildings(records).max() + 1), "replicates": BOOT_N,

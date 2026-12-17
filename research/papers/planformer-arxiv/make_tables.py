@@ -473,24 +473,28 @@ def robust_table(compare):
              "Analysis & Images & PF & R2S & Difference [95\\,\\% CI] & Verdict \\\\",
              "\\midrule"]
     labels = ("All images (primary)", "Unseen layouts", "Overlap filter on", "Room IoU 0.75",
-              "One view (no TTA)", "Untuned decode")
+              "Raster2Seq run on a GPU", "One view (no TTA)", "Untuned decode")
     if compare is None:
         rows = [f"{label} & \\multicolumn{{5}}{{c}}{{{pending('test')}}} \\\\" for label in labels]
         return lines + rows + ["\\bottomrule", "\\end{tabular}"]
-    paired_rows = (compare["metrics"][PRIMARY], compare["unseen"]["metrics"][PRIMARY],
-                   compare["checks"]["overlap_filter"], compare["checks"]["room_iou_0.75"])
-    counts = (compare["images"], compare["unseen"]["images"], compare["images"], compare["images"])
-    for label, row, n in zip(labels[:4], paired_rows, counts, strict=True):
+
+    # Every row paired by building cluster against Raster2Seq on the same test images
+    n = compare["images"]
+    rows = {"All images (primary)": (compare["metrics"][PRIMARY], n),
+            "Unseen layouts": (compare["unseen"]["metrics"][PRIMARY], compare["unseen"]["images"]),
+            "Overlap filter on": (compare["checks"]["overlap_filter"], n),
+            "Room IoU 0.75": (compare["checks"]["room_iou_0.75"], n),
+            "Raster2Seq run on a GPU": (compare["checks"].get("raster2seq_cuda"), n),
+            "One view (no TTA)": (compare["variants"]["no_tta"], n),
+            "Untuned decode": (compare["variants"]["default_decode"], n)}
+    for label in labels:
+        row, n = rows[label]
+        if row is None:
+            lines.append(f"{label} & \\multicolumn{{5}}{{c}}{{{pending('GPU reproduction')}}} \\\\")
+            continue
         lines.append(f"{label} & {n} & {score(row['planformer'])} & {score(row['raster2seq'])} & "
                      f"{signed(row['difference'])} {span(row['difference_ci95'], signed)} & "
                      f"{word(decision({PRIMARY: row}))} \\\\")
-
-    # Inference variants of the same weights: PlanFormer only changes, no paired interval
-    r2s = compare["metrics"][PRIMARY]["raster2seq"]
-    for label, key in zip(labels[4:], ("no_tta", "default_decode"), strict=True):
-        value = compare["variants_room_f1"][key]
-        lines.append(f"{label} & {compare['images']} & {score(value)} & {score(r2s)} & "
-                     f"{signed(value - r2s)} & -- \\\\")
     return lines + ["\\bottomrule", "\\end{tabular}"]
 
 

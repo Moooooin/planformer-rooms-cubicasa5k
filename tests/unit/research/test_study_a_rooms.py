@@ -55,6 +55,8 @@ def setup(tmp_path, monkeypatch):
         items = [{"segmentation": SQUARE, "category_id": 1}] * n
         (r2s / "jsons" / f"{image_id:05d}.json").write_text(json.dumps(items))
     (r2s / "reproduction.json").write_text(json.dumps({"room_f1": full_f1(r2s_rooms)}))
+    monkeypatch.setattr(study_a_rooms, "R2S_ROOM_F1", full_f1(r2s_rooms))  # Frozen comparator
+    monkeypatch.setattr(study_a_rooms, "R2S_CUDA", tmp_path / "no_cuda_run")
 
     def run(name, seed, rooms, test_hash="h"):
         """A tested PlanFormer run folder with rooms[i] predicted rooms on image i."""
@@ -63,6 +65,7 @@ def setup(tmp_path, monkeypatch):
         predictions = [{"image_id": str(i), "rooms": [{"polygon": SQUARE, "category": 1}] * n,
                         "openings": []} for i, n in zip(MAPPING.values(), rooms, strict=True)]
         (folder / "predictions_test.json").write_bytes(orjson.dumps(predictions))
+        (folder / "predictions_test_no_tta.json").write_bytes(orjson.dumps(predictions))
         metrics = dict.fromkeys(study_a_rooms.OFFICIAL, full_f1(rooms))
         (folder / "test.json").write_text(json.dumps(
             {"experiment": "rooms_convnext", "seed": seed, "test_hash": test_hash,
@@ -84,6 +87,18 @@ def test_paired_comparison_and_decision(setup):
     assert same["unseen"]["images"] == 5 and same["unseen"]["non_inferior"]
     assert all(seed["non_inferior"] for seed in same["seeds"].values())
     assert set(same["checks"]) == set(study_a_rooms.CHECKS)
+    assert same["variants"]["no_tta"]["difference_ci95"] == [0.0, 0.0]  # Paired, same weights
+
+    # The same evaluation on a GPU: a sensitivity row when its run folder exists (one file)
+    cuda = r2s.parent / "cuda"
+    cuda.mkdir()
+    (cuda / "reproduction.json").write_text((r2s / "reproduction.json").read_text())
+    rows = [raster2seq_format(f) for f in sorted((r2s / "jsons").glob("*.json"))]
+    (cuda / "predictions.json").write_text(json.dumps(rows))
+    checked = study_a_rooms.compare([run("cuda-s42", 42, r2s_rooms),
+                                     run("cuda-s43", 43, r2s_rooms)], r2s,
+                                    overlap=study_a_rooms.OVERLAP, cuda=cuda)
+    assert checked["checks"]["raster2seq_cuda"]["difference_ci95"] == [0.0, 0.0]
 
     better = [run("better-s42", 42, [10] * 6), run("better-s43", 43, [9, 10, 10, 9, 10, 10])]
     result = study_a_rooms.compare(better, r2s, overlap=study_a_rooms.OVERLAP)
@@ -99,7 +114,12 @@ def test_paired_comparison_and_decision(setup):
     assert not worse["non_inferior"]
 
 
-def test_refuses_inconsistent_runs(setup):
+def raster2seq_format(file):
+    """One official per-image json as a floorplan_eval prediction."""
+    return study_a_rooms.to_eval_format(json.loads(file.read_text()), int(file.stem))
+
+
+def test_refuses_inconsistent_runs(setup, monkeypatch):
     """TU-ROOM-10 (M2): Mixed splits, repeated or missing seeds, non-finalists, edits refused."""
     r2s, r2s_rooms, run = setup
 
@@ -124,6 +144,11 @@ def test_refuses_inconsistent_runs(setup):
     with pytest.raises(InvalidInput, match="reproduce"):
         compare(edited, run("e-s43", 43, r2s_rooms))
 
+    # Only the frozen Raster2Seq reproduction is the comparator
+    monkeypatch.setattr(study_a_rooms, "R2S_ROOM_F1", 88.48)
+    with pytest.raises(InvalidInput, match="frozen comparator"):
+        compare(run("h-s42", 42, r2s_rooms), run("h-s43", 43, r2s_rooms))
+
 
 def test_finalist_is_chosen_on_val_by_the_frozen_rule(tmp_path, monkeypatch):
     """TU-ROOM-12 (M2): Complete candidates only; highest val Room F1, ties by the five F1s."""
@@ -143,9 +168,16 @@ def test_finalist_is_chosen_on_val_by_the_frozen_rule(tmp_path, monkeypatch):
     write("rooms_512", (42, 43), 99.0, 99.0)  # Never a candidate
     found = study_a_finalist.candidates(tmp_path)
     assert set(found) == {"rooms_convnext", "rooms_dinov3_s"}
-    name, table = study_a_finalist.select(found)
+    with pytest.raises(InvalidInput, match="rooms_dinov3_b"):  # No choice while one is missing
+        study_a_finalist.select(found)
+    assert study_a_finalist.means(found)["rooms_dinov3_s"]["room_f1"] == pytest.approx(89.05)
+    write("rooms_dinov3_b", (43,), 80.0, 90.0)  # Complete, mean 87.5: below the other two
+    name, table = study_a_finalist.select(study_a_finalist.candidates(tmp_path))
     assert name == "rooms_dinov3_s" and table[name]["room_f1"] == pytest.approx(89.05)
-    write("rooms_dinov3_b", (43,), 95.0, 90.0)
+    for seed in (42, 43):  # Within 0.1 of the top: the mean of the five F1s decides
+        (tmp_path / f"rooms_dinov3_b-s{seed}" / "result.json").unlink()
+        (tmp_path / f"rooms_dinov3_b-s{seed}").rmdir()
+    write("rooms_dinov3_b", (42, 43), 95.0, 90.0)
     assert study_a_finalist.select(study_a_finalist.candidates(tmp_path))[0] == "rooms_dinov3_b"
-    with pytest.raises(InvalidInput, match="no candidate"):
+    with pytest.raises(InvalidInput, match="lack finished seeds"):
         study_a_finalist.select({})

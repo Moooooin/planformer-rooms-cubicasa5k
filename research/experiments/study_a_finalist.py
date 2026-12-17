@@ -29,14 +29,22 @@ def candidates(root):
     return found
 
 
+def means(found):
+    """Mean val Room F1 and mean of the five official val F1s of each found candidate."""
+    return {name: {"room_f1": float(np.mean([r["val"][PRIMARY] for r in runs.values()])),
+                   "official_mean": float(np.mean([[r["val"][k] for k in OFFICIAL]
+                                                   for r in runs.values()]))}
+            for name, runs in found.items()}
+
+
 def select(found):
     """The finalist by the frozen rule, and the val means every candidate was judged on."""
-    if not found:
-        raise InvalidInput(f"no candidate of {CANDIDATES} has all seeds {RUN_SEEDS} finished")
-    table = {name: {"room_f1": float(np.mean([r["val"][PRIMARY] for r in runs.values()])),
-                    "official_mean": float(np.mean([[r["val"][k] for k in OFFICIAL]
-                                                    for r in runs.values()]))}
-             for name, runs in found.items()}
+    # Every candidate with all its seeds: a missing one would silently drop out of the choice
+    missing = [name for name in CANDIDATES if name not in found]
+    if missing:
+        raise InvalidInput(f"candidates {missing} lack finished seeds of {RUN_SEEDS}; the "
+                           f"finalist is chosen once all of {CANDIDATES} are finished")
+    table = means(found)
     top = max(row["room_f1"] for row in table.values())
     close = [name for name, row in table.items() if row["room_f1"] >= top - TIE]
     return max(close, key=lambda name: table[name]["official_mean"]), table
