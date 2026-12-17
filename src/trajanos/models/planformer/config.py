@@ -31,6 +31,13 @@ DINOV3_HUB = {  # Model id and the commit of its Hub repository (model.safetenso
     "dinov3_vitb16": ("facebook/dinov3-vitb16-pretrain-lvd1689m",
                       "5931719e67bbdb9737e363e781fb0c67687896bc"),
 }
+# DINOv3 ConvNeXt (distilled from the DINOv3 ViT-7B on LVD-1689M; DINOv3 licence), model id and
+# commit of its Hub repository: the room stage taps its four stages at strides 4 to 32, as it
+# taps torchvision's ConvNeXt (rooms.Encoder)
+DINOV3_CONVNEXT_HUB = {
+    "dinov3_convnext_tiny": ("facebook/dinov3-convnext-tiny-pretrain-lvd1689m",
+                             "10d30274b4d445111e2d5bf75ac93bbd94db274b"),
+}
 # Architecture of each DINOv3 backbone (the official hub configs: 12 blocks, 4 register tokens,
 # RoPE base 100, LayerNorm eps 1e-5, no key bias); the Hub config must agree before weights load
 DINOV3_ARCH = {
@@ -273,7 +280,8 @@ ROOM_INPUT = 256  # Note: 256 = the Raster2Seq input; 512 = images_512.npy (sepa
 # Targets and scores always use the official 256-frame GT (annotations.json); the 512 crops
 # match that frame only to <= 1 px (ResizeAndPad floors the size, pads pad // 2)
 ROOM_UPSAMPLE = 2  # Network input side ROOM_FRAME * ROOM_UPSAMPLE, so thin walls survive
-ROOM_BACKBONE = "convnext_tiny"  # Note: or "dinov3_vits16", "dinov3_vitb16" (DINOV3_HUB), "none"
+ROOM_BACKBONE = "convnext_tiny"  # Note: or "convnext_small", "dinov3_convnext_tiny"
+# (DINOV3_CONVNEXT_HUB), "dinov3_vits16", "dinov3_vitb16" (DINOV3_HUB), "none"
 ROOM_STEM_DIM = 32  # Stride-2 RGB stem: the lateral at the output resolution
 ROOM_DEC_DIMS = (256, 192, 128, 64, 48)  # UNet decoder at strides 32, 16, 8, 4, 2 of the input
 ROOM_BOUNDARY_PX = 2  # cv2 thickness of the room edges in the boundary target (2: 3 px wide)
@@ -282,6 +290,23 @@ ROOM_CORNER_SIGMA = 1.5  # Gaussian of the corner heatmap target, px
 ROOM_PRIORS = (0.1, 0.02, 0.01)  # Initial boundary, opening and corner probabilities
 ROOM_DIHEDRAL = True  # Random flip + quarter turn (8 transforms) of image and polygons
 ROOM_JITTER = 0.1  # Largest relative change of brightness, contrast, saturation and gamma
+# Print and scan effects on the input (rooms.scan): line and paper tone, resolution loss, blur,
+# sensor noise and JPEG; geometry unchanged, so the targets stay exact
+ROOM_SCAN_P = 0.0  # Share of training images degraded with values drawn from ROOM_SCAN; 0 = off
+ROOM_SCAN = {  # Uniform range per effect, drawn per image
+    "ink": (0.0, 0.4),  # Grey level that black becomes
+    "paper": (0.8, 1.0),  # Grey level that white becomes
+    "scale": (0.5, 1.0),  # Down- and upsampled by this factor (lower scan resolution)
+    "blur": (0.0, 1.0),  # Gaussian sigma, input px
+    "noise": (0.0, 0.04),  # Std of additive Gaussian noise, intensity in [0, 1]
+    "jpeg": (30.0, 95.0),  # JPEG quality
+}
+# Degraded copies of the val images (val only, never test): name -> one value per ROOM_SCAN effect
+ROOM_DEGRADE = {
+    "light": {"ink": 0.1, "paper": 0.95, "scale": 0.85, "blur": 0.4, "noise": 0.01, "jpeg": 85.0},
+    "medium": {"ink": 0.25, "paper": 0.9, "scale": 0.7, "blur": 0.7, "noise": 0.02, "jpeg": 60.0},
+    "strong": {"ink": 0.35, "paper": 0.85, "scale": 0.6, "blur": 0.9, "noise": 0.03, "jpeg": 40.0},
+}
 ROOM_LAMBDA_SEMANTIC = 1.0  # CE + Dice over the 10 classes
 ROOM_LAMBDA_BOUNDARY = 1.0  # BCE + Dice; 0 = no boundary channel (decode ignores it)
 ROOM_LAMBDA_OPENING = 1.0  # BCE + Dice of window and door masks
@@ -383,8 +408,13 @@ EXPERIMENTS = {
     "rooms_convnext": {},
     "rooms_dinov3_s": {"ROOM_BACKBONE": "dinov3_vits16"},
     "rooms_dinov3_b": {"ROOM_BACKBONE": "dinov3_vitb16"},
+    # Candidates added before any test score (Study A amendment, 17 Dec 2026): the ConvNeXt-T
+    # architecture with DINOv3 weights, and the larger ImageNet-1k ConvNeXt-S
+    "rooms_dinov3_convnext_t": {"ROOM_BACKBONE": "dinov3_convnext_tiny"},
+    "rooms_convnext_s": {"ROOM_BACKBONE": "convnext_small"},
     "rooms_512": {"ROOM_INPUT": 512},  # 512 rendering of the same crops, val only (Study A)
     "rooms_no_boundary": {"ROOM_LAMBDA_BOUNDARY": 0.0},
+    "rooms_scan": {"ROOM_SCAN_P": 0.5},  # Print and scan effects in training, val only
     # Batch 8 for 18 GB Apple GPUs (batch 16 swaps there): its own configuration, never pooled
     # with rooms_convnext seeds
     "rooms_convnext_b8": {"ROOM_BATCH": 8, "ROOM_WORKERS": 4},

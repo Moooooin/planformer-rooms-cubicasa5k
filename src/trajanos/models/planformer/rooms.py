@@ -12,15 +12,21 @@ from scipy import ndimage
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 from torch.utils.data import DataLoader
-from torchvision.models import ConvNeXt_Tiny_Weights, convnext_tiny
+from torchvision.models import (
+    ConvNeXt_Small_Weights,
+    ConvNeXt_Tiny_Weights,
+    convnext_small,
+    convnext_tiny,
+)
 
-from trajanos.core.errors import NumericalFailure
+from trajanos.core.errors import InvalidInput, NumericalFailure
 from trajanos.models.config import DEVICE
 from trajanos.models.planformer import engine
 from trajanos.models.planformer.backbone import Backbone, ResBlock, conv_norm
 from trajanos.models.planformer.config import (
     CHECKPOINT_DIR,
     CHECKPOINT_MINUTES,
+    DINOV3_CONVNEXT_HUB,
     EMBED_DIM,
     FOCAL_ALPHA,
     FOCAL_BETA,
@@ -50,6 +56,8 @@ from trajanos.models.planformer.config import (
     ROOM_OPENING_PX,
     ROOM_OPENINGS,
     ROOM_PRIORS,
+    ROOM_SCAN,
+    ROOM_SCAN_P,
     ROOM_STEM_DIM,
     ROOM_TTA,
     ROOM_UPSAMPLE,
@@ -66,6 +74,13 @@ CLASSES = 1 + len(ROOM_CATEGORIES)  # Semantic classes: background, then categor
 MAPS = ("semantic", "boundary", "window", "door", "corner", "dx", "dy")
 OUT = CLASSES + len(MAPS) - 1  # Network logits: CLASSES semantic, then one per map after it
 DINOV3 = ("dinov3_vits16", "dinov3_vitb16")
+# ConvNeXt encoders tapped after each of their four stages (strides 4, 8, 16, 32): torchvision
+# ImageNet-1k weights, or DINOv3 weights (DINOV3_CONVNEXT_HUB) of the same architecture
+CONVNEXT = {"convnext_tiny": (convnext_tiny, ConvNeXt_Tiny_Weights.IMAGENET1K_V1),
+            "convnext_small": (convnext_small, ConvNeXt_Small_Weights.IMAGENET1K_V1)}
+CONVNEXT_DIMS = (96, 192, 384, 768)  # Channels after the four stages (tiny and small alike)
+DINOV3_CONVNEXT_ARCH = {"depths": [3, 3, 9, 3], "hidden_sizes": list(CONVNEXT_DIMS)}  # Tiny
+DEGRADE_SEED = 0  # Noise of the degraded val copies (degraded): the same images in every run
 SHIFT = 4  # Fractional bits of the cv2 drawing calls (1 / 16 px)
 # Note: True recomputes activations in the backward pass (less memory, about 30 % slower); the
 # same gradients (saved RNG state for stochastic depth), so not a training setting
@@ -77,19 +92,39 @@ PROXY_NAMES = ("room", "room_sem", "corner", "wd")
 _IMAGES = {}  # Image file -> memmap, opened once per process (loader workers included)
 
 
+def dinov3_convnext(name, pretrained=True):
+    """DINOv3ConvNextModel of name: Hub weights at the pinned revision (all keys used) or none."""
+    from transformers import DINOv3ConvNextConfig, DINOv3ConvNextModel  # Only this branch needs it
+
+    if not pretrained:  # Weights follow from a checkpoint (inference, tests)
+        return DINOv3ConvNextModel(DINOv3ConvNextConfig(**DINOV3_CONVNEXT_ARCH))
+    repo, revision = DINOV3_CONVNEXT_HUB[name]
+    net, info = DINOv3ConvNextModel.from_pretrained(repo, revision=revision, dtype=torch.float32,
+                                                    output_loading_info=True)
+    wrong = {k: getattr(net.config, k) for k, v in DINOV3_CONVNEXT_ARCH.items()
+             if list(getattr(net.config, k)) != v}
+    if wrong or any(info.values()):
+        raise InvalidInput(f"{repo}@{revision[:12]} is not the {name} of DINOV3_CONVNEXT_ARCH: "
+                           f"config {wrong}, loading {({k: v for k, v in info.items() if v})}")
+    return net
+
+
 class Encoder(nn.Module):
     """ROOM_BACKBONE as maps at strides 4, 8, 16, 32 of its input; channels in self.dims."""
 
     def __init__(self, name=ROOM_BACKBONE, pretrained=True):
-        """convnext_tiny (ImageNet, all four stages), DINOv3 with a simple pyramid, or "none"."""
+        """ConvNeXt (ImageNet or DINOv3, four stages), DINOv3 ViT with a pyramid, or "none"."""
         super().__init__()
         self.name = name
         self.register_buffer("mean", torch.tensor(PIXEL_MEAN).view(1, 3, 1, 1))
         self.register_buffer("std", torch.tensor(PIXEL_STD).view(1, 3, 1, 1))
-        if name == "convnext_tiny":
-            weights = ConvNeXt_Tiny_Weights.IMAGENET1K_V1 if pretrained else None
-            self.net = convnext_tiny(weights=weights).features  # Stem, stage 1, down, stage 2, ...
-            self.taps, self.dims = (1, 3, 5, 7), (96, 192, 384, 768)
+        if name in CONVNEXT:
+            build, weights = CONVNEXT[name]
+            self.net = build(weights=weights if pretrained else None).features  # Stem, stage 1,
+            self.taps, self.dims = (1, 3, 5, 7), CONVNEXT_DIMS  # down, stage 2, ...
+        elif name in DINOV3_CONVNEXT_HUB:
+            self.net = dinov3_convnext(name, pretrained).model.stages  # Down + blocks per stage
+            self.taps, self.dims = (0, 1, 2, 3), CONVNEXT_DIMS
         elif name in DINOV3:
             # Four ViT blocks at stride 16 -> strides 4, 8, 16, 32 (ViTDet-style simple pyramid)
             self.net = Backbone(name=name, pretrained=pretrained)  # Normalises its input itself
@@ -276,6 +311,30 @@ def jitter(image, rng):
     return (np.clip(x, 0, 1) ** g * 255 + 0.5).astype(np.uint8)
 
 
+def scan(image, effects, rng):
+    """RGB uint8 image [H, W, 3] after print and scan effects (one ROOM_SCAN value each)."""
+    # Order of a printed and scanned plan: tone, resolution, optics, sensor, compression
+    h, w = image.shape[:2]
+    x = image.astype(np.float32) / 255
+    x = effects["ink"] + (effects["paper"] - effects["ink"]) * x
+    if effects["scale"] < 1:
+        small = (max(8, round(w * effects["scale"])), max(8, round(h * effects["scale"])))
+        x = cv2.resize(cv2.resize(x, small, interpolation=cv2.INTER_AREA), (w, h),
+                       interpolation=cv2.INTER_LINEAR)
+    if effects["blur"] > 0:
+        x = cv2.GaussianBlur(x, (0, 0), effects["blur"])
+    x = x + effects["noise"] * rng.standard_normal(x.shape, dtype=np.float32)
+    bgr = cv2.cvtColor((np.clip(x, 0, 1) * 255 + 0.5).astype(np.uint8), cv2.COLOR_RGB2BGR)
+    _, data = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, round(effects["jpeg"])])
+    return cv2.cvtColor(cv2.imdecode(data, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+
+
+def degraded(images, effects):
+    """uint8 images [N, S, S, 3] after the same scan effects, noise seeded per image index."""
+    return np.stack([scan(np.asarray(image), effects, np.random.default_rng([DEGRADE_SEED, i]))
+                     for i, image in enumerate(images)])
+
+
 def load_batch(rows, image_file, records, seed, augment):
     """Items [(epoch, image)] -> uint8 images [B, 3, S, S] and targets [B, 7, F, F]."""
     # Augmentation drawn from (seed, epoch, image): the same batch after an exact resume
@@ -289,6 +348,8 @@ def load_batch(rows, image_file, records, seed, augment):
             rng = np.random.default_rng([seed, int(epoch), int(i)])
             k = int(rng.integers(8)) if ROOM_DIHEDRAL else 0
             image = jitter(dihedral_image(image, k), rng)
+            if ROOM_SCAN_P > 0 and rng.random() < ROOM_SCAN_P:  # No extra draw when off
+                image = scan(image, {e: rng.uniform(*r) for e, r in ROOM_SCAN.items()}, rng)
             rooms = [room | {"polygon": dihedral_points(room["polygon"], k)} for room in rooms]
             openings = [o | {"polygon": dihedral_points(o["polygon"], k)} for o in openings]
         images.append(image.transpose(2, 0, 1))
@@ -466,18 +527,21 @@ def train_epoch(model, loader, optimizer, scheduler, scaler, state, ema=None, st
 @torch.inference_mode()
 def predict(model, images, tta=ROOM_TTA):
     """uint8 maps [N, 7, F, F] (MAPS) of uint8 images [N, S, S, 3]; dihedral mean if tta."""
-    # TTA: the 8 transforms of each batch in turn, probabilities mapped back and averaged
-    model.eval()
+    # TTA: the 8 transforms of each batch in turn, probabilities mapped back and averaged; a list
+    # of models (an ensemble of seeds) averages their probabilities the same way
+    models = list(model) if isinstance(model, (list, tuple)) else [model]
+    for m in models:
+        m.eval()
     enabled, dtype, _ = engine.amp_settings()
-    views = range(8 if tta else 1)
+    views = [(m, k) for m in models for k in range(8 if tta else 1)]
     out = []
     for i in range(0, len(images), ROOM_BATCH):
         x = torch.from_numpy(np.array(images[i : i + ROOM_BATCH])).to(DEVICE)  # Memmap copy
         x = x.permute(0, 3, 1, 2).float().div_(255)
         total = 0
-        for k in views:
+        for m, k in views:
             with torch.autocast(DEVICE.type, dtype=dtype, enabled=enabled):
-                z = model(dihedral(x, k).contiguous(memory_format=torch.channels_last)).float()
+                z = m(dihedral(x, k).contiguous(memory_format=torch.channels_last)).float()
             p = torch.cat([z[:, :CLASSES].softmax(dim=1), torch.sigmoid(z[:, CLASSES:])], dim=1)
             total = total + undo(p, k)
         p = total / len(views)  # [B, OUT, F, F]

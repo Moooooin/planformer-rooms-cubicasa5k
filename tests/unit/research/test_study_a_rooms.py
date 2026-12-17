@@ -153,6 +153,8 @@ def test_refuses_inconsistent_runs(setup, monkeypatch):
 def test_finalist_is_chosen_on_val_by_the_frozen_rule(tmp_path, monkeypatch):
     """TU-ROOM-12 (M2): Complete candidates only; highest val Room F1, ties by the five F1s."""
     monkeypatch.setattr(study_a_finalist, "RUN_SEEDS", (42, 43))
+    monkeypatch.setattr(study_a_finalist, "CANDIDATES",
+                        ("rooms_convnext", "rooms_dinov3_s", "rooms_dinov3_b"))
 
     def write(name, seeds, room, others):
         """result.json of a finished run per seed with these val F1s."""

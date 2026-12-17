@@ -11,9 +11,11 @@ from trajanos.core.errors import InvalidInput
 from trajanos.core.telemetry import utc_now
 from trajanos.models.planformer.config import RUN_SEEDS
 
-# Candidates: the headline configuration and its backbone variants (one change each). Ablations
-# and the 512 input variant are reported on val only and never selected
-CANDIDATES = ("rooms_convnext", "rooms_dinov3_s", "rooms_dinov3_b")
+# Candidates: the headline configuration and its encoder variants (one change each); the last two
+# were added by the amendment of 17 Dec 2026, before any test score. Ablations and the 512 input
+# variant are reported on val only and never selected
+CANDIDATES = ("rooms_convnext", "rooms_dinov3_s", "rooms_dinov3_b", "rooms_dinov3_convnext_t",
+              "rooms_convnext_s")
 PRIMARY = "room_f1"
 TIE = 0.1  # Val Room F1 points within which the mean of the five official val F1s decides
 

@@ -32,6 +32,7 @@ from trajanos.models.planformer.config import (
     ROOM_BATCH,
     ROOM_DATASET_DIR,
     ROOM_DECODE,
+    ROOM_DEGRADE,
     ROOM_FRAME,
     ROOM_INPUT,
     ROOM_LAMBDA_BOUNDARY,
@@ -140,11 +141,14 @@ def intervals(predictions, records, generator):
 
 def efficiency(model, images):
     """Parameters, forward GFLOPs of one view, seconds per image of predict at ROOM_BATCH and 1."""
-    # Batch 1 is the setting of Raster2Seq's published sampling time (its Table 14)
+    # Batch 1 is the setting of Raster2Seq's published sampling time (its Table 14); a list of
+    # models (ensemble) counts all of them
+    models = list(model) if isinstance(model, (list, tuple)) else [model]
     x = torch.zeros(1, 3, *images.shape[1:3], device=DEVICE)
     with torch.no_grad(), FlopCounterMode(display=False) as counter:
-        model.eval()(x)
-    out = {"parameters": sum(p.numel() for p in model.parameters()),
+        for m in models:
+            m.eval()(x)
+    out = {"parameters": sum(p.numel() for m in models for p in m.parameters()),
            "gflops_per_view": counter.get_total_flops() / 1e9, "device": str(DEVICE),
            "gpu": torch.cuda.get_device_name() if DEVICE.type == "cuda" else DEVICE.type,
            "batch": ROOM_BATCH}
@@ -296,21 +300,65 @@ def finish(model, pool, started_at):
           + "  ".join(f"{k} {metrics[k]:.1f}" for k in OFFICIAL))
 
 
+def registered(run_dir):
+    """(result.json, registered weight bytes, tuned decode) of a finished run, all checked."""
+    if not (run_dir / "result.json").is_file():
+        raise InvalidInput(f"{run_dir} holds no finished run (result.json); train and tune first")
+    result = orjson.loads((run_dir / "result.json").read_bytes())
+    data = (MODEL_DIR / result["weights"]).read_bytes()
+    if hash_bytes(data) != result["sha256"]:
+        raise InvalidInput(f"{run_dir}: registered weights differ from the finished run")
+    settings = orjson.loads((run_dir / "decode.json").read_bytes())["settings"]
+    if settings != result["decode"]:
+        raise InvalidInput(f"{run_dir}: decode.json differs from the finished run")
+    return result, data, settings
+
+
+def load_room_model(data):
+    """RoomNet of ROOM_BACKBONE with these registered weights, on DEVICE."""
+    model = rooms.RoomNet(ROOM_BACKBONE, pretrained=False).to(DEVICE,
+                                                         memory_format=torch.channels_last)
+    model.load_state_dict(torch.load(io.BytesIO(data), map_location="cpu", weights_only=True))
+    return model
+
+
+def degraded_val(pool):
+    """Official val F1s of the finished run on the ROOM_DEGRADE copies of val (never test)."""
+    # Robustness to print and scan effects: the run's weights and tuned decode, TTA as trained;
+    # the images keep their geometry, so the ground truth is the clean one
+    out = RUN_DIR / "val_degraded.json"
+    if out.is_file():
+        print(f"{RUN_NAME}: {out} exists")
+        return
+    if ROOM_INPUT != ROOM_FRAME:
+        raise InvalidInput("the degraded val copies are defined on the 256 input (ROOM_INPUT)")
+    result, data, settings = registered(RUN_DIR)
+    model = load_room_model(data)
+    images, records, val_hash = split_data("val")
+    if val_hash != result["val_hash"]:
+        raise InvalidInput("val split differs from the one the run was tuned on")
+    levels = {}
+    for name, effects in ROOM_DEGRADE.items():
+        maps = rooms.predict(model, rooms.degraded(images, effects), ROOM_TTA)
+        levels[name] = official(with_ids(rooms.decode_all(maps, settings, pool), records),
+                                records, pool)
+    engine.write_json(out, {
+        "version": result["version"], "sha256": result["sha256"], "experiment": EXPERIMENT,
+        "seed": RUN_SEED, "images": len(records), "val_hash": val_hash, "tta": ROOM_TTA,
+        "decode": settings, "effects": ROOM_DEGRADE, "seed_noise": rooms.DEGRADE_SEED,
+        "clean": {k: result["val"][k] for k in OFFICIAL}, "levels": levels, "at": utc_now(),
+    })
+    print(f"{RUN_NAME} val Room F1: clean {result['val']['room_f1']:.2f}  "
+          + "  ".join(f"{k} {v['room_f1']:.2f}" for k, v in levels.items()))
+
+
 def test_once(pool):
     """Score a seed of the val-selected finalist on test exactly once (marker before scoring)."""
-    if not (RUN_DIR / "result.json").is_file():
-        raise InvalidInput(f"{RUN_DIR} holds no finished run (result.json); train and tune first")
     marker = RUN_DIR / "test-started.json"
     if marker.exists():
         raise InvalidInput(f"{RUN_DIR} was scored on test already ({marker}); the test split is "
                            f"used once per finished configuration")
-    result = orjson.loads((RUN_DIR / "result.json").read_bytes())
-    data = (MODEL_DIR / result["weights"]).read_bytes()
-    if hash_bytes(data) != result["sha256"]:
-        raise InvalidInput("registered weights differ from the finished run")
-    settings = orjson.loads((RUN_DIR / "decode.json").read_bytes())["settings"]
-    if settings != result["decode"]:
-        raise InvalidInput("decode.json differs from the finished run")
+    result, data, settings = registered(RUN_DIR)
     finalist = orjson.loads(FINALIST.read_bytes()) if FINALIST.is_file() else {}
     chosen = finalist.get("runs", {}).get(f"{EXPERIMENT}-s{RUN_SEED}")
     if finalist.get("experiment") != EXPERIMENT or RUN_SEED not in RUN_SEEDS or chosen is None:
@@ -325,9 +373,7 @@ def test_once(pool):
                                  "started_at": utc_now()}))
 
     # The tuned decode of the registered weights, TTA as trained
-    model = rooms.RoomNet(ROOM_BACKBONE, pretrained=False).to(DEVICE,
-                                                         memory_format=torch.channels_last)
-    model.load_state_dict(torch.load(io.BytesIO(data), map_location="cpu", weights_only=True))
+    model = load_room_model(data)
     maps = rooms.predict(model, images, ROOM_TTA)
     tick = time.perf_counter()
     predictions = with_ids(rooms.decode_all(maps, settings, pool), records)
@@ -368,6 +414,8 @@ def main():
                         "configuration on the test split (refused the second time)")
     parser.add_argument("--steps", type=int, help="stop this session after this many "
                         "optimiser steps (checkpointed; run again to resume)")
+    parser.add_argument("--degraded", action="store_true", help="score the finished run on the "
+                        "degraded val copies (ROOM_DEGRADE), never on test")
     args = parser.parse_args()
 
     # One process per run; settings never change within a run (a new one needs a new entry)
@@ -379,8 +427,7 @@ def main():
     }))
     if (RUN_DIR / "settings.json").is_file():
         started = orjson.loads((RUN_DIR / "settings.json").read_bytes())
-        changed = sorted(k for k, v in settings["settings"].items()
-                         if started["settings"].get(k) != v)
+        changed = engine.changed_settings(started["settings"], settings["settings"])
         if changed or any(started[k] != settings[k] for k in ("experiment", "seed", "stages")):
             raise InvalidInput(f"run {RUN_DIR} was started with other settings {changed}; a new "
                                f"configuration needs a new experiment entry (commit)")
@@ -394,6 +441,8 @@ def main():
         pool = ProcessPoolExecutor(ROOM_WORKERS, mp_context=multiprocessing.get_context("spawn"))
     if args.test:
         test_once(pool)
+    elif args.degraded:
+        degraded_val(pool)
     elif (RUN_DIR / "result.json").is_file():
         print(f"{RUN_NAME} is finished, see {RUN_DIR / 'result.json'}; --test scores it once")
     else:

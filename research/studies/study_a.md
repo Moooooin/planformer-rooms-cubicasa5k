@@ -100,6 +100,35 @@ pipeline; the primary metric, comparator, margin and selection rule are unchange
   them); every run folder keeps `environment.txt` (packages, CUDA, driver). The test hash
   covers the image bytes.
 
+**Amendment, 17 Dec 2026, before any PlanFormer test score and before the finalist** (the
+primary metric, comparator, margin, selection rule and seed aggregation are unchanged):
+
+- **Two more candidates**, each one change against `rooms_convnext` with three seeds. The frozen
+  rule chooses among all five candidates.
+  - `rooms_dinov3_convnext_t`: the same ConvNeXt-T architecture with DINOv3 weights (distilled
+    from the DINOv3 ViT-7B on LVD-1689M; `facebook/dinov3-convnext-tiny-pretrain-lvd1689m` at
+    `10d30274`, DINOv3 licence).
+  - `rooms_convnext_s`: torchvision ConvNeXt-S, ImageNet-1k.
+  - Reason: the DINOv3 ViTs feed the decoder from stride 16 only and trail ConvNeXt-T on val
+    (ViT-S/16 90.75 against 92.04 Room F1). A DINOv3 encoder with the same four-stage pyramid
+    separates pretraining from architecture; ConvNeXt-S tests encoder scale.
+  - Disclosed: the val results of the first candidates were known when these were added. No
+    test score existed, and the test decides alone.
+- **Secondary analysis 6, seed ensemble.**
+  - The finalist's three seeds act as one model: their class and map probabilities are averaged
+    over seeds and the 8 views, and one decode is tuned on val by the same coordinate search.
+  - It is scored on test once, after the seeds (`research/experiments/planformer_rooms_ensemble.py`).
+  - It is paired against the reproduced Raster2Seq like the other rows and reported with its
+    threefold cost. It never replaces the primary (the mean of seeds).
+- **Robustness to print and scan effects, val only.**
+  - `rooms_scan`: `rooms_convnext` with line and paper tone, resolution loss, blur, noise and
+    JPEG on half of the training images (`ROOM_SCAN_P`, `ROOM_SCAN`).
+  - Every finished candidate run and `rooms_scan` are scored on three fixed degraded copies of
+    val (`ROOM_DEGRADE`: light, medium, strong; the geometry is unchanged, so the ground truth
+    is the clean one): `planformer_rooms.py --degraded`, `val_degraded.json`. Never on test.
+- **Run order.** The Colab session trains the candidates first, then the test and the ensemble,
+  then the val-only variants, so that a session ending early costs ablations, not the test.
+
 **Protocol facts (checked 16 Dec 2026 against the paper v3, the code at
 `d938188027cd4f2bed9f95c883e5cc6d80b507f5` and the checkpoints at
 `58e66d2887a581e4c9750a905872901ea92e4318`).**

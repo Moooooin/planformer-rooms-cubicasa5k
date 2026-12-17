@@ -428,3 +428,114 @@ def test_plan_inference_maps_back_and_respects_the_licence(tmp_path, monkeypatch
     assert {o["type"] for o in plan["openings"]} == {"window", "door"}
     with pytest.raises(InvalidInput, match="uint8"):
         rooms_infer.predict_plan(loaded, big.astype(np.float32))
+
+
+def test_settings_check_ignores_other_experiments_and_inert_later_settings():
+    """TU-ROOM-15 (M2): A run stays the same run across unrelated entries and inert additions."""
+    current = engine.config_snapshot()
+    name = current["EXPERIMENT"]
+    older = {k: v for k, v in current.items() if k not in engine.LATER_SETTINGS}
+    older["EXPERIMENTS"] = {name: current["EXPERIMENTS"][name]}  # Before the new entries
+    assert engine.changed_settings(older, current) == []
+    assert engine.changed_settings(older | {"ROOM_LR": 1.0}, current) == ["ROOM_LR"]
+    assert engine.changed_settings({k: v for k, v in older.items() if k != "ROOM_LR"},
+                                   current) == ["ROOM_LR"]  # Never a later setting
+    own = older | {"EXPERIMENTS": {name: {"ROOM_LR": 1.0}}}
+    assert engine.changed_settings(own, current) == ["EXPERIMENTS"]
+
+    # A later setting that the run's own entry sets is no inert addition
+    sets_it = current | {"EXPERIMENTS": current["EXPERIMENTS"] | {name: {"ROOM_SCAN_P": 0.5}},
+                         "ROOM_SCAN_P": 0.5}
+    assert engine.changed_settings(older, sets_it) == ["EXPERIMENTS", "ROOM_SCAN_P"]
+
+
+def test_scan_effects_keep_geometry_and_are_reproducible(monkeypatch, tmp_path):
+    """TU-ROOM-16 (M2): Scan effects keep the frame; seeded copies repeat; off draws nothing."""
+    image, record = fake_plan(np.random.default_rng(5), 0)
+    identity = {"ink": 0.0, "paper": 1.0, "scale": 1.0, "blur": 0.0, "noise": 0.0, "jpeg": 100}
+    same = rooms.scan(image, identity, np.random.default_rng(0))
+    assert same.shape == image.shape and same.dtype == np.uint8
+    assert np.abs(same.astype(int) - image).mean() < 1.0  # JPEG at quality 100 only
+    for name, effects in config.ROOM_DEGRADE.items():
+        a, b = rooms.degraded(image[None], effects), rooms.degraded(image[None], effects)
+        assert np.array_equal(a, b) and a.shape == (1, *image.shape), name
+        dark = image.max(axis=2) < 60  # Walls stay where they were: darker than the paper
+        assert a[0][dark].mean() < a[0][~dark].mean() - 40, name
+    strong = rooms.degraded(image[None], config.ROOM_DEGRADE["strong"])[0].astype(int)
+    light = rooms.degraded(image[None], config.ROOM_DEGRADE["light"])[0].astype(int)
+    assert np.abs(strong - image).mean() > np.abs(light - image).mean()
+
+    # In training: off (ROOM_SCAN_P 0) gives the batches of before; on changes images, not targets
+    np.save(tmp_path / "images.npy", image[None])
+    rows = np.array([[e, 0] for e in range(4)])
+    off = rooms.load_batch(rows, str(tmp_path / "images.npy"), [record], 7, True)
+    monkeypatch.setattr(rooms, "ROOM_SCAN_P", 0.0)
+    assert torch.equal(rooms.load_batch(rows, str(tmp_path / "images.npy"), [record], 7,
+                                        True)[0], off[0])
+    monkeypatch.setattr(rooms, "ROOM_SCAN_P", 1.0)
+    on = rooms.load_batch(rows, str(tmp_path / "images.npy"), [record], 7, True)
+    assert not torch.equal(on[0], off[0]) and torch.equal(on[1], off[1])
+
+
+@pytest.mark.parametrize("name", ["convnext_small", "dinov3_convnext_tiny"])
+def test_convnext_encoders_give_four_strides(name):
+    """TU-ROOM-17 (M2): Added ConvNeXt encoders give maps at strides 4 to 32 and 256 outputs."""
+    model = rooms.RoomNet(name, pretrained=False).eval()
+    x = torch.rand(1, 3, 256, 256)
+    with torch.no_grad():
+        maps = model.encoder(nn.functional.interpolate(x, size=(512, 512)))
+        out = model(x)
+    assert [m.shape[1:] for m in maps] == [(c, 512 // s, 512 // s) for c, s in
+                                           zip(model.encoder.dims, (4, 8, 16, 32), strict=True)]
+    assert out.shape == (1, rooms.OUT, 256, 256)
+    optimizer, _ = rooms.make_optimizer(model, 10)  # Encoder at ROOM_BACKBONE_LR, no layer decay
+    rates = {g["initial_lr"] for g in optimizer.param_groups}
+    top = config.ROOM_LR * config.STAGES["rooms"]["lr"]
+    assert sorted(rates) == pytest.approx(sorted({top, top * config.ROOM_BACKBONE_LR}))
+
+
+def test_ensemble_and_degraded_val_of_finished_runs(rooms_run, monkeypatch):
+    """TU-ROOM-18 (M2): Ensemble of finalist seeds: val-tuned decode, test once; degraded val."""
+    monkeypatch.setattr(config, "RUN_SEEDS", (config.RUN_SEED,))  # An ensemble of one seed
+    run = rooms_run.use("one")
+    rooms_run.run()
+    rooms_run.run("--degraded")
+    degraded = orjson.loads((run / "val_degraded.json").read_bytes())
+    assert set(degraded["levels"]) == set(config.ROOM_DEGRADE) and degraded["images"] == 3
+    assert all(0 <= v["room_f1"] <= 100 for v in degraded["levels"].values())
+    result = orjson.loads((run / "result.json").read_bytes())
+    assert degraded["clean"]["room_f1"] == result["val"]["room_f1"]
+
+    # Two copies of one model: the same maps as the model alone (uint8 rounding)
+    model = rooms.RoomNet("none", pretrained=False)
+    images = np.random.default_rng(0).integers(0, 256, (2, 256, 256, 3), dtype=np.uint8)
+    one, two = rooms.predict(model, images, False), rooms.predict([model, model], images, False)
+    assert np.abs(one.astype(int) - two.astype(int)).max() <= 1
+
+    # The ensemble module, imported afresh under the test settings
+    for module in ("research.experiments.planformer_rooms",
+                   "research.experiments.planformer_rooms_ensemble"):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    out = run.parent / "ensemble"
+
+    def ensemble(*argv):
+        """Execute planformer_rooms_ensemble.py with arguments, in this process."""
+        monkeypatch.setattr(sys, "argv", ["planformer_rooms_ensemble", str(run), "--out",
+                                          str(out), *argv])
+        runpy.run_module("research.experiments.planformer_rooms_ensemble", run_name="__main__")
+
+    with pytest.raises(InvalidInput, match="finalist"):
+        ensemble()
+    rooms_run.finalist.write_text(json.dumps(
+        {"experiment": config.EXPERIMENT,
+         "runs": {f"{config.EXPERIMENT}-s{config.RUN_SEED}": result["sha256"]}}))
+    ensemble("--test")
+    tuned = orjson.loads((out / "result.json").read_bytes())
+    assert tuned["members"][0]["sha256"] == result["sha256"] and set(tuned["val"]) >= {
+        "room_f1", "window_door_released_f1"}
+    assert orjson.loads((out / "decode.json").read_bytes())["split"] == "val"
+    test = orjson.loads((out / "test.json").read_bytes())
+    assert test["images"] == 3 and test["decode"] == tuned["decode"]
+    assert test["efficiency"]["parameters"] > 0
+    with pytest.raises(InvalidInput, match="scored on test already"):
+        ensemble("--test")

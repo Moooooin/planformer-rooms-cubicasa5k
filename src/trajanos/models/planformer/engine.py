@@ -432,6 +432,30 @@ def config_snapshot():
     return orjson.loads(orjson.dumps(settings, default=str))
 
 
+# Settings added to config.py after runs had started (17 Dec 2026). At its default each leaves a
+# run that does not set it unchanged, so a run started before it existed still resumes and tests;
+# an experiment that sets one is a new run and has the key in its own snapshot
+LATER_SETTINGS = ("DINOV3_CONVNEXT_HUB", "ROOM_SCAN_P", "ROOM_SCAN", "ROOM_DEGRADE")
+
+
+def changed_settings(saved, current):
+    """Settings of a run's snapshot that differ now (sorted names); [] = the same run."""
+    # Experiment table: only the run's own entry (other entries never reach the run); a later
+    # setting missing from an older snapshot counts while the run's own entry leaves it alone
+    name = current["EXPERIMENT"]
+    own = current["EXPERIMENTS"].get(name, {})
+    changed = []
+    for key in sorted(saved.keys() | current.keys()):
+        if key == "EXPERIMENTS":
+            if saved.get(key, {}).get(name) != own:
+                changed.append(key)
+        elif key not in saved and key in LATER_SETTINGS and key not in own:
+            continue
+        elif saved.get(key) != current.get(key):
+            changed.append(key)
+    return changed
+
+
 def write_json(path, record):
     """Write a JSON record atomically (temp file + os.replace)."""
     tmp = path.with_name(path.name + ".tmp")
@@ -569,9 +593,7 @@ def latest_checkpoint(name="last"):
 
         # Resume with other settings is refused, not guessed: one run is one configuration
         # (a stray process of another configuration may have written into this folder)
-        current = config_snapshot()
-        changed = sorted(k for k in current.keys() | meta["config"].keys()
-                         if meta["config"].get(k) != current.get(k))
+        changed = changed_settings(meta["config"], config_snapshot())
         if changed:
             raise InvalidInput(f"checkpoint {path} was trained with other settings {changed[:8]}; "
                                f"move it away to start fresh")

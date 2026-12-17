@@ -123,8 +123,7 @@ if __name__ == "__main__":
     }))
     if (RUN_DIR / "settings.json").is_file():  # Resumed: settings change only with a new run
         started = orjson.loads((RUN_DIR / "settings.json").read_bytes())
-        changed = sorted(k for k, v in settings["settings"].items()
-                         if started["settings"].get(k) != v)
+        changed = engine.changed_settings(started["settings"], settings["settings"])
         if changed or any(started[k] != settings[k] for k in ("experiment", "seed", "stages")):
             raise InvalidInput(f"run {RUN_DIR} was started with other settings {changed}; a new "
                                f"configuration needs a new experiment entry (commit)")
