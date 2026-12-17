@@ -27,13 +27,14 @@ corresponds to centre lines (\cref{sec:protocol}). A comparison with numbers cop
 paper inherits every such difference. So we compare against a reproduction: we run Raster2Seq's
 official code with its released checkpoint, score its predictions and ours with the same
 evaluator on the same images, and fix the comparison before any test score of our model
-exists. The protocol was frozen on 16 December 2026 and amended on the same day after an
-independent audit of the pipeline, still before any test score.
+exists. The protocol was frozen on 16 December 2026, amended on the same day after an
+independent audit of the pipeline, and amended once more on 17 December, each time before any
+test score.
 
 The contributions are the following.
 \begin{itemize}
   \setlength\itemsep{0.2em}
-  \item \textbf{A dense room stage} (\cref{sec:method}). A ConvNeXt-T or DINOv3 encoder and a
+  \item \textbf{A dense room stage} (\cref{sec:method}). A ConvNeXt or DINOv3 encoder and a
     UNet decoder predict room-type, boundary, window, door and corner maps at the evaluation
     frame. A deterministic decode with ten settings tuned on validation only turns the maps,
     averaged over eight dihedral views, into typed room polygons and opening segments.

@@ -27,7 +27,7 @@ from research.experiments.study_a_rooms import (
     decision,
 )
 from trajanos.config import MODEL_DIR
-from trajanos.models.planformer.config import ROOM_DECODE, ROOM_TUNE, RUN_SEEDS
+from trajanos.models.planformer.config import ROOM_DECODE, ROOM_DEGRADE, ROOM_TUNE, RUN_SEEDS
 
 # Paths (relative result paths of the scripts resolve from the repo root)
 PAPER_DIR = Path(__file__).resolve().parent
@@ -64,16 +64,22 @@ PROSE = {"room_f1": "Room F1", "corner_f1": "Corner F1", "angle_f1": "Angle F1",
 
 # Validation table: the finalist candidates, then variants changing one setting of REFERENCE
 REFERENCE = "rooms_convnext"
-VARIANTS = ("rooms_no_boundary", "rooms_512", "rooms_convnext_b8")
+VARIANTS = ("rooms_no_boundary", "rooms_512", "rooms_convnext_b8", "rooms_scan")
 LABELS = {
     "rooms_convnext": "ConvNeXt-T", "rooms_dinov3_s": "DINOv3 ViT-S/16",
-    "rooms_dinov3_b": "DINOv3 ViT-B/16", "rooms_no_boundary": "ConvNeXt-T, no boundary map",
+    "rooms_dinov3_b": "DINOv3 ViT-B/16", "rooms_dinov3_convnext_t": "DINOv3 ConvNeXt-T",
+    "rooms_convnext_s": "ConvNeXt-S", "rooms_no_boundary": "ConvNeXt-T, no boundary map",
     "rooms_512": "ConvNeXt-T, 512 px rendering", "rooms_convnext_b8": "ConvNeXt-T, batch 8",
+    "rooms_scan": "ConvNeXt-T, print and scan effects",
 }
 CHANGES = {"rooms_dinov3_s": "with the DINOv3 ViT-S/16 encoder",
            "rooms_dinov3_b": "with the DINOv3 ViT-B/16 encoder",
+           "rooms_dinov3_convnext_t": "with the DINOv3 weights of ConvNeXt-T",
+           "rooms_convnext_s": "with ConvNeXt-S",
            "rooms_no_boundary": "without the boundary map",
-           "rooms_512": "with the 512 px rendering as input", "rooms_convnext_b8": "at batch 8"}
+           "rooms_512": "with the 512 px rendering as input", "rooms_convnext_b8": "at batch 8",
+           "rooms_scan": "with print and scan effects in training"}
+DEGRADED = (*CANDIDATES, "rooms_scan")  # Rows of the degraded-val table (val_degraded.json)
 FIGURE_NAMES = ("study_a_test", "study_a_differences", "study_a_examples")  # + val_curves
 
 # What a pending marker names when an input is missing
@@ -200,6 +206,7 @@ def finished(experiment, runs):
         epochs = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
         out[seed] = {
             "val": result["val"], "decode": result["decode"],
+            "degraded": read(folder / "val_degraded.json"),
             "gain": tuning["objective"] - tuning["history"][0]["value"],  # [0]: ROOM_DECODE
             "hours": sum(e["minutes"] for e in epochs) / 60,  # Epoch + val time, per session
             "gpu": trained_on(folder),
@@ -305,6 +312,22 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released):
     m["TrainHoursMax"] = (f"{score(longest['hours'])} h ({longest['gpu']})" if longest
                           else pending("val runs"))
     m["AblationSentence"] = ablation_sentence(val, compare is not None)
+    m["Candidates"] = str(len(CANDIDATES))
+    names = {"ink": "line tone", "paper": "paper tone", "scale": "resolution factor",
+             "blur": "blur $\\sigma$ (px)", "noise": "noise $\\sigma$", "jpeg": "JPEG quality"}
+    m["DegradeLevels"] = "; ".join(
+        f"{level}: " + ", ".join(f"{names[k]} {v:g}" for k, v in effects.items())
+        for level, effects in ROOM_DEGRADE.items())
+
+    # Print and scan effects on val (val_degraded.json): Room F1 drop of the finalist's seeds and
+    # of the scan-trained variant at each ROOM_DEGRADE level
+    for prefix, rows in (("Deg", own), ("ScanDeg", val.get("rooms_scan", {}))):
+        done = [r["degraded"] for r in rows.values() if r.get("degraded")]
+        for level in ROOM_DEGRADE:
+            drop = (float(np.mean([d["levels"][level][PRIMARY] - d["clean"][PRIMARY]
+                                   for d in done])) if done else None)
+            m[f"{prefix}{level.title()}"] = (signed(drop) if drop is not None
+                                             else pending("degraded val (--degraded)"))
 
     # Test: the finalist's seeds against the reproduced Raster2Seq, paired by building cluster
     for k, s in STEMS.items():
@@ -373,6 +396,22 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released):
     m["DefaultDecode"] = precise(variants["default_decode"]) if compare else pending(NO_TEST)
     m["DefaultDecodeDelta"] = (signed(variants["default_decode"] - pf_room) if compare
                                else pending(NO_TEST))
+
+    # Seed ensemble (pre-registered, descriptive): one decode over the mean probabilities
+    ens = (compare or {}).get("ensemble")
+    no_ens = pending("ensemble (planformer\\_rooms\\_ensemble.py)")
+    for k, s in STEMS.items():
+        row = ens["metrics"][k] if ens else None
+        m[f"Ens{s}"] = precise(row["planformer"]) if ens else no_ens
+        m[f"Ens{s}Delta"] = (signed(row["planformer"] - compare["metrics"][k]["planformer"])
+                             if ens else no_ens)
+    ens_room = ens["metrics"][PRIMARY] if ens else None
+    m["EnsDiff"] = signed(ens_room["difference"]) if ens else no_ens
+    m["EnsDiffLow"] = signed(ens_room["difference_ci95"][0]) if ens else no_ens
+    m["EnsDiffHigh"] = signed(ens_room["difference_ci95"][1]) if ens else no_ens
+    m["EnsParams"] = score(ens["efficiency"]["parameters"] / 1e6) if ens else no_ens
+    m["EnsPredictOneTta"] = (f"{1000 * ens['efficiency']['predict_s_per_image_b1_tta']:.1f}"
+                             if ens else no_ens)
 
     # Efficiency on the test GPU (mean over the tested seeds)
     cost = compare["efficiency"] if compare else []
@@ -473,7 +512,8 @@ def robust_table(compare):
              "Analysis & Images & PF & R2S & Difference [95\\,\\% CI] & Verdict \\\\",
              "\\midrule"]
     labels = ("All images (primary)", "Unseen layouts", "Overlap filter on", "Room IoU 0.75",
-              "Raster2Seq run on a GPU", "One view (no TTA)", "Untuned decode")
+              "Raster2Seq run on a GPU", "One view (no TTA)", "Untuned decode",
+              "Ensemble of the seeds")
     if compare is None:
         rows = [f"{label} & \\multicolumn{{5}}{{c}}{{{pending('test')}}} \\\\" for label in labels]
         return lines + rows + ["\\bottomrule", "\\end{tabular}"]
@@ -486,11 +526,15 @@ def robust_table(compare):
             "Room IoU 0.75": (compare["checks"]["room_iou_0.75"], n),
             "Raster2Seq run on a GPU": (compare["checks"].get("raster2seq_cuda"), n),
             "One view (no TTA)": (compare["variants"]["no_tta"], n),
-            "Untuned decode": (compare["variants"]["default_decode"], n)}
+            "Untuned decode": (compare["variants"]["default_decode"], n),
+            "Ensemble of the seeds": ((compare.get("ensemble") or {}).get("metrics", {}).get(
+                PRIMARY), n)}
+    missing = {"Raster2Seq run on a GPU": "GPU reproduction",
+               "Ensemble of the seeds": "ensemble (planformer\\_rooms\\_ensemble.py)"}
     for label in labels:
         row, n = rows[label]
         if row is None:
-            lines.append(f"{label} & \\multicolumn{{5}}{{c}}{{{pending('GPU reproduction')}}} \\\\")
+            lines.append(f"{label} & \\multicolumn{{5}}{{c}}{{{pending(missing[label])}}} \\\\")
             continue
         lines.append(f"{label} & {n} & {score(row['planformer'])} & {score(row['raster2seq'])} & "
                      f"{signed(row['difference'])} {span(row['difference_ci95'], signed)} & "
@@ -544,6 +588,28 @@ def val_table(val, finalist, done):
         lines.append(f"{label} & {len(runs)} & " + " & ".join(cells)
                      + f" & {score(five)} & {signed(mean(rows, 'gain'))} & "
                      + f"{hours_by_gpu(list(rows))} \\\\")
+    return lines + ["\\bottomrule", "\\end{tabular}"]
+
+
+def degraded_table(val, finalist, done):
+    """Val Room F1 clean and on each ROOM_DEGRADE copy: candidates and the scan-trained variant."""
+    levels = tuple(ROOM_DEGRADE)
+    lines = ["\\begin{tabular}{@{}lc" + "c" * (1 + len(levels)) + "@{}}", "\\toprule",
+             "Configuration & Seeds & Clean & " + " & ".join(v.title() for v in levels)
+             + " \\\\", "\\midrule"]
+    chosen = finalist["experiment"] if finalist else None
+    for experiment in DEGRADED:
+        if experiment == "rooms_scan":
+            lines.append("\\midrule")
+        label = LABELS[experiment] + ("$^\\dagger$" if experiment == chosen else "")
+        rows = [r["degraded"] for r in val.get(experiment, {}).values() if r.get("degraded")]
+        if not rows:
+            what = "not run" if done else pending(f"degraded val of {tex(experiment)}")
+            lines.append(f"{label} & 0 & \\multicolumn{{{1 + len(levels)}}}{{c}}{{{what}}} \\\\")
+            continue
+        cells = [score(float(np.mean([r["clean"][PRIMARY] for r in rows])))]
+        cells += [score(float(np.mean([r["levels"][v][PRIMARY] for r in rows]))) for v in levels]
+        lines.append(f"{label} & {len(rows)} & " + " & ".join(cells) + " \\\\")
     return lines + ["\\bottomrule", "\\end{tabular}"]
 
 
@@ -610,6 +676,8 @@ if __name__ == "__main__":
     write("tab_val", val_table(val, finalist, compare is not None),
           ["result.json", "decode.json", "metrics.jsonl"])
     write("tab_decode", decode_table(val, finalist), ["planformer/config.py", "result.json"])
+    write("tab_degraded", degraded_table(val, finalist, compare is not None),
+          ["val_degraded.json", "planformer/config.py"])
 
     # Figures: research/figures/rooms.py PDFs (val curves of the finalist's first seed)
     FIGURES.mkdir(exist_ok=True)

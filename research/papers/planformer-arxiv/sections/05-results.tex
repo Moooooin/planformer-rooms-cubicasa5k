@@ -90,10 +90,11 @@ the seeds, as pre-registered.
     pre-registered secondary analyses, all from the same test pass and descriptive. Unseen
     layouts: test images whose layout does not occur in train or val. Overlap filter and room
     IoU 0.75 (unofficial) change the evaluator for both methods. Raster2Seq run on a GPU: the
-    same official evaluation on a CUDA GPU instead of the CPU run that is the comparator. The
-    last two rows change only PlanFormer's inference, with the same weights. Every row is paired
-    by building cluster; the intervals hold the three trained models fixed (seed variation is
-    in \cref{tab:seeds}).}
+    same official evaluation on a CUDA GPU instead of the CPU run that is the comparator. One
+    view and untuned decode change only PlanFormer's inference, with the same weights. Ensemble:
+    the three seeds' probabilities averaged before one decode tuned on validation, a single
+    prediction set at three times the cost. Every row is paired by building cluster; the
+    intervals hold the three trained models fixed (seed variation is in \cref{tab:seeds}).}
   \label{tab:robust}
 \end{table*}
 
@@ -116,6 +117,15 @@ since its decode returns rooms that do not overlap.
 the tuned one it is \res{DefaultDecode} (\res{DefaultDecodeDelta} points). Both rows use the
 same weights as the primary comparison and are paired against Raster2Seq like it, so they show
 whether the comparison holds with a single view or without the tuned decode.
+
+\paragraph{Seed ensemble.} Averaging the class and map probabilities of the three seeds (eight
+views each) before one decode, tuned on validation for the ensemble, gives a Room F1 of
+\res{EnsRoom} (\res{EnsRoomDelta} points relative to the mean of the seeds) and a difference to
+Raster2Seq of \res{EnsDiff} points (\res{EnsDiffLow} to \res{EnsDiffHigh}). Corner F1 changes by
+\res{EnsCornerDelta} and Angle F1 by \res{EnsAngleDelta} points. The ensemble has
+\res{EnsParams} million parameters and takes \res{EnsPredictOneTta} ms per image at batch 1 with
+eight views. It was pre-registered as a descriptive row; the claim rests on the mean of the
+seeds.
 
 \subsection{Efficiency}\label{sec:efficiency}
 

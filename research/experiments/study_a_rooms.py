@@ -136,7 +136,18 @@ def load_runs(run_dirs):
     return runs
 
 
-def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP, cuda=None):
+def load_ensemble(folder, run_dirs, experiment):
+    """Ensemble test.json and predictions of the finalist's seeds (planformer_rooms_ensemble.py)."""
+    test = json.loads((folder / "test.json").read_text())
+    members = sorted(m["sha256"] for m in test["members"])
+    seeds = sorted(json.loads((Path(d) / "result.json").read_text())["sha256"] for d in run_dirs)
+    if test["experiment"] != experiment or members != seeds:
+        raise InvalidInput(f"{folder}: the ensemble is not made of the compared seeds")
+    return test, orjson.loads((folder / "predictions_test.json").read_bytes())
+
+
+def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP, cuda=None,
+            ensemble=None):
     """Point values, paired intervals of PlanFormer - Raster2Seq, the frozen decision, checks."""
     require_research_mode()
     generator = generator or np.random.default_rng(BOOT_SEED)
@@ -189,6 +200,22 @@ def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP, cuda=No
         variants_paired[k] = paired(pr, pr_r2s, group, generator)[PRIMARY]
         if abs(variants_paired[k]["planformer"] - variants[k]) > 1e-6:
             raise InvalidInput(f"{k}: per-image scores do not reproduce the variant in test.json")
+
+    # Pre-registered ensemble of the seeds (amendment of 17 Dec 2026): one prediction set, paired
+    # on every official metric; descriptive, never the primary
+    experiment = runs[0][1]["experiment"]
+    ensemble = Path(run_dirs[0]).parent / f"{experiment}-ensemble" if ensemble is None else ensemble
+    ensembled = None
+    if (Path(ensemble) / "test.json").is_file():
+        test, predictions = load_ensemble(Path(ensemble), run_dirs, experiment)
+        pr = per_image(predictions, records)
+        full = f1(pr, ones)[0]
+        if any(abs(full[m] - test["metrics"][k]) > 1e-6 for m, k in enumerate(OFFICIAL)):
+            raise InvalidInput("ensemble: per-image scores do not reproduce its test.json")
+        both = paired([pr], pr_r2s, group, generator)
+        ensembled = {"metrics": both, **decision(both), "efficiency": test["efficiency"],
+                     "unseen": paired([pr[keep]], pr_r2s[keep], group[keep], generator)[PRIMARY],
+                     "decode": test["decode"], "folder": str(Path(ensemble).resolve())}
     return {
         "experiment": runs[0][1]["experiment"], "runs": [name for name, _, _ in runs],
         "run_dirs": [str(Path(d).resolve()) for d in run_dirs],
@@ -198,7 +225,7 @@ def compare(run_dirs, r2s_dir=R2S_EVAL, generator=None, overlap=OVERLAP, cuda=No
         "seeds": {name: {"metrics": m, **decision(m)} for name, m in seeds.items()},
         "unseen": {"metrics": unseen, "images": int(keep.sum()), **decision(unseen)},
         "checks": checks, "variants_room_f1": variants, "variants": variants_paired,
-        "efficiency": [t["efficiency"] for _, t, _ in runs],
+        "efficiency": [t["efficiency"] for _, t, _ in runs], "ensemble": ensembled,
         "images": len(records), "clusters": int(group.max() + 1),
         "buildings": int(buildings(records).max() + 1), "replicates": BOOT_N,
         "wd_centre_lines": WD_CENTRE_LINES, "raster2seq_eval": str(r2s_dir),
@@ -229,6 +256,11 @@ def main():
         verdict = ("superior" if part["superior"] else "non-inferior" if part["non_inferior"]
                    else "not shown non-inferior")
         print(f"{PRIMARY} ({label}): {verdict} (margin {MARGIN})")
+    if result["ensemble"]:
+        row = result["ensemble"]["metrics"][PRIMARY]
+        a, b = row["difference_ci95"]
+        print(f"{PRIMARY} (ensemble of the seeds, descriptive): {row['planformer']:5.2f}, "
+              f"difference {row['difference']:+5.2f} [{a:+5.2f}, {b:+5.2f}]")
     print(f"-> {args.out}")
 
 

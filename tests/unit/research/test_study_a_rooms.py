@@ -225,3 +225,33 @@ def test_val_reference_is_paired_by_house(tmp_path, monkeypatch):
     (r2s / "reproduction.json").write_text(json.dumps({"room_f1": 50.0}))
     with pytest.raises(ValueError, match="reproduce"):
         study_a_val.compare_val(runs, r2s)
+
+
+def test_ensemble_row_is_paired_and_checked(setup, tmp_path):
+    """TU-ROOM-19 (M2): The seeds' ensemble is paired on every metric; other members refused."""
+    r2s, r2s_rooms, run = setup
+    runs = [run("rooms_convnext-s42", 42, r2s_rooms), run("rooms_convnext-s43", 43, r2s_rooms)]
+    assert study_a_rooms.compare(runs, r2s, overlap=study_a_rooms.OVERLAP)["ensemble"] is None
+    for folder, digest in zip(runs, ("sha256:a", "sha256:b"), strict=True):
+        (folder / "result.json").write_text(json.dumps({"sha256": digest}))
+    ensemble = tmp_path / "rooms_convnext-ensemble"
+    ensemble.mkdir()
+    rooms = [10] * 6
+    predictions = [{"image_id": str(i), "rooms": [{"polygon": SQUARE, "category": 1}] * n,
+                    "openings": []} for i, n in zip(MAPPING.values(), rooms, strict=True)]
+    (ensemble / "predictions_test.json").write_bytes(orjson.dumps(predictions))
+    test = {"experiment": "rooms_convnext", "members": [{"sha256": "sha256:b"},
+                                                        {"sha256": "sha256:a"}],
+            "metrics": dict.fromkeys(study_a_rooms.OFFICIAL, full_f1(rooms)),
+            "efficiency": {"parameters": 3}, "decode": {}}
+    (ensemble / "test.json").write_text(json.dumps(test))
+    result = study_a_rooms.compare(runs, r2s, overlap=study_a_rooms.OVERLAP)
+    row = result["ensemble"]["metrics"]["room_f1"]
+    assert row["planformer"] == pytest.approx(full_f1(rooms)) and row["seed_sd"] == 0.0
+    assert row["difference_ci95"][0] > 0 and result["ensemble"]["superior"]
+    assert set(result["ensemble"]["metrics"]) == set(study_a_rooms.OFFICIAL)
+    assert result["metrics"]["room_f1"]["difference_ci95"] == [0.0, 0.0]  # Primary unchanged
+    test["members"] = [{"sha256": "sha256:a"}, {"sha256": "sha256:c"}]
+    (ensemble / "test.json").write_text(json.dumps(test))
+    with pytest.raises(InvalidInput, match="ensemble"):
+        study_a_rooms.compare(runs, r2s, overlap=study_a_rooms.OVERLAP)

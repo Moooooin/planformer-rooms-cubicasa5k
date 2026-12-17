@@ -70,10 +70,19 @@ the margin, enforces the finalist rule in code, merges buildings that share a la
 bootstrap cluster, pre-registers five descriptive secondary analyses, and pins the software
 environment of every run.
 
+A second amendment on 17 December 2026, again before any PlanFormer test score and before the
+finalist was chosen, left the primary metric, comparator, margin, selection rule and seed
+aggregation unchanged. It added two candidate encoders (\cref{sec:finalist}), a sixth
+secondary analysis (the ensemble of the finalist's seeds, \cref{sec:robustness}), and a
+validation-only test of robustness to print and scan effects (\cref{sec:ablations}).
+
 \subsection{Finalist selection on validation}\label{sec:finalist}
 
-The candidates are the three encoders, each a configuration with three seeds (42, 43 and 44,
-which set initialisation and data order). Among the candidates with three finished seeds, the
+The candidates are \res{Candidates} encoders, each a configuration with three seeds (42, 43
+and 44, which set initialisation and data order). Three were fixed when the protocol was
+frozen. ConvNeXt-S and the DINOv3 ConvNeXt-T were added by a second amendment, after the
+validation results of the first two encoders were known and before any test score. The
+validation results of every candidate are reported in \cref{sec:ablations}. Among the candidates with three finished seeds, the
 one with the highest mean validation Room F1 (tuned decode, eight views) is the finalist.
 Within \res{Tie} point, the higher mean of the five official validation F1 scores decides. A
 script applies this rule to the finished runs and writes the finalist with the SHA-256 hash of

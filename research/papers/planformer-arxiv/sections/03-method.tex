@@ -19,9 +19,11 @@ scores. Inputs are normalised with the ImageNet mean and standard deviation.
 \paragraph{Encoders.}
 The default encoder is ConvNeXt-T~\cite{liu2022convnext} with the ImageNet-1k weights of
 torchvision. All four stages are used, giving maps at strides 4, 8, 16 and 32 of the
-$512\times512$ input with 96, 192, 384 and 768 channels. The alternative encoders are DINOv3
-ViT-S/16 and ViT-B/16~\cite{simeoni2025dinov3}, loaded from the Hugging Face Hub at pinned
-revisions (the weights pre-trained on LVD-1689M). The normalised outputs of blocks 3, 6, 9 and 12 (all
+$512\times512$ input with 96, 192, 384 and 768 channels. Two encoders share this four-stage
+pyramid: ConvNeXt-S with the ImageNet-1k weights of torchvision, and ConvNeXt-T with the DINOv3
+weights~\cite{simeoni2025dinov3}, distilled from the DINOv3 ViT-7B on LVD-1689M and loaded from
+the Hugging Face Hub at a pinned revision. The other alternatives are DINOv3 ViT-S/16 and
+ViT-B/16, loaded the same way (the weights pre-trained on LVD-1689M). The normalised outputs of blocks 3, 6, 9 and 12 (all
 at stride 16, $C$ channels) form a simple pyramid in the style of ViTDet~\cite{li2022vitdet}:
 block 3 is upsampled to stride 4 by two $2\times2$ transposed convolutions with GroupNorm and
 GELU between them ($C/4$ channels), block 6 to stride 8 by one transposed convolution ($C/2$),
