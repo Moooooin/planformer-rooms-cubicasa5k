@@ -24,6 +24,13 @@ REPO = "owner/planformer-rooms"  # Hub repository given at export (--repo)
 # A number of the card: not inside a word or a longer number ("DINOv3", "F1", "sha256" are not)
 NUMBER = re.compile(r"(?<![\w.])[-+]?\d+(?:\.\d+)?(?!\w)(?!\.\d)")
 OPEN = re.compile(r"\{[a-z_][\w\[\]'\".]*\}|\bNone\b|\bnan\b|TODO|TBD|XXX")  # Unfilled text
+ENCODERS = {  # Pretrained ROOM_BACKBONE -> (settings config.json adds to SETTINGS, Hub setting)
+    "convnext_tiny": ((), None),
+    "convnext_small": ((), None),
+    "dinov3_vits16": ((*export.DINOV3_SETTINGS, *export.DINOV3_SHARED), "DINOV3_HUB"),
+    "dinov3_vitb16": ((*export.DINOV3_SETTINGS, *export.DINOV3_SHARED), "DINOV3_HUB"),
+    "dinov3_convnext_tiny": (("DINOV3_CONVNEXT_HUB",), "DINOV3_CONVNEXT_HUB"),
+}
 
 
 def crafted(model):
@@ -168,7 +175,7 @@ def test_export_refuses_weights_that_differ_from_result_json(release):
 
 
 def test_config_json_rebuilds_the_model_and_loads_the_weights_strictly(release):
-    """TU-REL-02 (M2): config.json rebuilds RoomNet (none, ConvNeXt, DINOv3); strict load."""
+    """TU-REL-02 (M2): config.json rebuilds the "none" RoomNet; strict load of the weights."""
     folder = export.export(release.run, repo=REPO, out_dir=release.out)
     assert sorted(f.name for f in folder.iterdir()) == sorted([
         "CITATION.cff", "LICENSE", "README.md", "config.json", "eval", "model.safetensors",
@@ -183,24 +190,6 @@ def test_config_json_rebuilds_the_model_and_loads_the_weights_strictly(release):
     assert cfg["decode"] == release.decode and cfg["tta"] is True
     assert cfg["sha256"] == hash_bytes(folder / "model.safetensors")
     assert cfg["registered_sha256"] == release.sha256
-
-    # Other backbones: their config.json gives the same logits as trajanos' RoomNet
-    x = torch.rand(1, 3, 256, 256)
-    for name in ("convnext_tiny", "dinov3_vits16"):
-        run = {"settings": {"experiment": EXPERIMENT, "seed": SEEDS[0],
-                            "settings": engine.config_snapshot() | {"ROOM_BACKBONE": name}},
-               "result": {"version": "v", "sha256": "sha256:v", "tta": True},
-               "decode": {"settings": config.ROOM_DECODE}}
-        cfg = json.loads(json.dumps(export.release_config(run)))  # As written to config.json
-        reference = crafted(rooms.RoomNet(name, pretrained=False)).eval()
-        model = module.RoomNet(cfg)
-        model.load_state_dict(reference.state_dict(), strict=True)
-        with torch.no_grad():
-            assert torch.equal(model.eval()(x), reference(x)), name
-    assert cfg["dinov3_hub"] == dict(zip(("repo", "revision"), config.DINOV3_HUB[name],
-                                         strict=True))
-    assert set(cfg["settings"]) == {*export.SETTINGS, *export.DINOV3_SETTINGS,
-                                    *export.DINOV3_SHARED}
 
 
 def test_standalone_release_decodes_exactly_as_trajanos(release, tmp_path, monkeypatch):
@@ -324,3 +313,79 @@ def test_every_number_of_the_card_comes_from_the_inputs(release):
     assert f"Room F1 {room:.1f} [{low_high[0]:.1f}, {low_high[1]:.1f}]**" in body
     assert "Per-seed spread" in body and "Standard deviation" in body
     assert f"**{hours[0]:.1f} GPU hours**" in body and f"{sum(hours):.1f} GPU hours" in body
+
+
+@pytest.mark.parametrize("name", ENCODERS)
+def test_every_pretrained_encoder_exports_exactly_with_its_licence(release, name, monkeypatch):
+    """TU-REL-06 (M2): Each pretrained encoder exports: trajanos' names, logits; its licence."""
+    # A run of this encoder: random weights registered as its result, the current settings
+    extra, hub_setting = ENCODERS[name]
+    run = export.read_run(release.run)
+    run["settings"]["settings"]["ROOM_BACKBONE"] = name
+    torch.manual_seed(0)
+    reference = crafted(rooms.RoomNet(name, pretrained=False)).eval()
+    weights = release.models / run["result"]["weights"]
+    torch.save(reference.state_dict(), weights)
+    run["result"]["sha256"] = hash_bytes(weights)
+    for file in ("result", "decode", "test"):  # CPU time: one view (TTA as in TU-REL-03)
+        run[file]["tta"] = False
+    for file in ("settings", "result", "decode", "test"):
+        (release.run / f"{file}.json").write_text(json.dumps(run[file]))
+    monkeypatch.setattr(config, "ROOM_BACKBONE", name)
+    monkeypatch.setattr(export, "EQUIVALENCE_IMAGES", 1)
+
+    # DINOv3 weights: a run of another Hub revision is refused
+    if hub_setting:
+        repo, revision = getattr(config, hub_setting)[name]
+        stale = json.loads(json.dumps(run["settings"]))
+        stale["settings"][hub_setting][name] = [repo, "0" * 40]
+        (release.run / "settings.json").write_text(json.dumps(stale))
+        with pytest.raises(InvalidInput, match=hub_setting):
+            export.export(release.run, repo=REPO, out_dir=release.out)
+        assert not release.out.exists()
+        (release.run / "settings.json").write_text(json.dumps(run["settings"]))
+
+    # Export (identical maps and polygons), then the standalone RoomNet's names and logits
+    folder = export.export(release.run, repo=REPO, out_dir=release.out)
+    cfg = json.loads((folder / "config.json").read_text())
+    module = export.standalone(folder / "planformer_rooms.py")
+    model = module.RoomNet(cfg)
+    model.load_state_dict(load_file(folder / "model.safetensors"), strict=True)
+    x = torch.rand(1, 3, 256, 256)
+    with torch.no_grad():
+        assert torch.equal(model.eval()(x), reference(x))
+    net = [k.split(".")[2:4] for k in reference.state_dict() if k.startswith("encoder.net.")]
+    if name in module.CONVNEXT:  # torchvision features: stem, then stage and downsampling
+        assert {stage for stage, _ in net} == {str(i) for i in range(8)}
+    if name in module.DINOV3_CONVNEXT:  # DINOv3ConvNextModel.model.stages
+        assert {stage for stage, _ in net} == {"0", "1", "2", "3"}
+        assert {part for _, part in net} == {"downsample_layers", "layers"}
+
+    # config.json: the encoder's own settings and, for DINOv3 weights, the pinned revision
+    assert cfg["backbone"] == name and set(cfg["settings"]) == {*export.SETTINGS, *extra}
+    if hub_setting:
+        assert cfg["dinov3_hub"] == {"repo": repo, "revision": revision}
+        assert cfg["settings"][hub_setting] == [repo, revision]
+    else:
+        assert cfg["dinov3_hub"] is None
+
+    # Card, LICENSE and requirements: the encoder and the licence of its initial weights
+    _, front, body = (folder / "README.md").read_text().split("---\n", 2)
+    meta = yaml.safe_load(front)
+    licence = (folder / "LICENSE").read_text()
+    requirements = (folder / "requirements.txt").read_text()
+    label, tag = export.BACKBONES[name]
+    assert meta["license"] == export.LICENCE_ID and tag in meta["tags"]
+    assert f"built on {label} with" in body and not OPEN.search(body)
+    assert export.notice(cfg) in body and export.notice(cfg) in licence
+    if hub_setting:
+        code = "ConvNeXt" if name in module.DINOV3_CONVNEXT else "ViT"
+        assert meta["base_model"] == repo and "transformers>=" in requirements
+        assert f"{export.LICENCE_SHORT} and, for its encoder, the [DINOv3 License]" in body
+        assert all(text in licence for text in (repo, revision, export.DINOV3_LICENCE_URL,
+                                                f"The {code} code comes from transformers"))
+    else:
+        initial = rooms.CONVNEXT[name][1]  # trajanos' ImageNet-1k weights
+        assert "base_model" not in meta and "transformers" not in requirements
+        assert f"{type(initial).__name__}.{initial.name}" in licence
+        assert "BSD 3-Clause" in licence

@@ -26,7 +26,7 @@ from trajanos.core.errors import InvalidInput
 from trajanos.core.hashing import hash_bytes
 from trajanos.core.telemetry import utc_now
 from trajanos.models.planformer import engine, rooms
-from trajanos.models.planformer.config import ROOM_DATASET_DIR
+from trajanos.models.planformer.config import DINOV3_CONVNEXT_HUB, ROOM_DATASET_DIR
 
 # Paths (the release folder is written locally only; publishing is the owner's step)
 OUT_DIR = DATA_DIR / "release" / "huggingface"  # One folder per exported version
@@ -45,6 +45,7 @@ SETTINGS = ("ROOM_BACKBONE", "ROOM_FRAME", "ROOM_INPUT", "ROOM_UPSAMPLE", "ROOM_
             "ROOM_BATCH", "PIXEL_MEAN", "PIXEL_STD", "AMP")
 DINOV3_SETTINGS = ("EMBED_DIM", "BACKBONE_TAPS", "DINOV3_ARCH", "DINOV3_HUB")  # Per backbone
 DINOV3_SHARED = ("PATCH",)
+DINOV3_CONVNEXT_SETTINGS = ("DINOV3_CONVNEXT_HUB",)  # Per backbone; architecture in the code
 EQUIVALENCE_IMAGES = 16  # First val images both implementations must turn into identical output
 MATCH = 1e-6  # rooms_compare.json per-seed values = test.json metrics (as study_a_rooms.py checks)
 
@@ -66,22 +67,32 @@ DINOV3_LICENCE_URL = "https://ai.meta.com/resources/models-and-libraries/dinov3-
 DATASET_ID = "cubicasa5k"  # Note: front-matter dataset id; replace by a Hub mirror's id if any
 BACKBONES = {  # ROOM_BACKBONE -> (card name, Hub tag)
     "convnext_tiny": ("ConvNeXt-T (torchvision, ImageNet-1k initialisation)", "convnext"),
+    "convnext_small": ("ConvNeXt-S (torchvision, ImageNet-1k initialisation)", "convnext"),
+    "dinov3_convnext_tiny": ("DINOv3 ConvNeXt-T", "dinov3"),
     "dinov3_vits16": ("DINOv3 ViT-S/16", "dinov3"),
     "dinov3_vitb16": ("DINOv3 ViT-B/16", "dinov3"),
     "none": ("a small CNN trained from scratch", "cnn"),
 }
-NOTICES = {  # ROOM_BACKBONE -> third-party notice of the encoder's initial weights
+NOTICES = {  # ROOM_BACKBONE (DINOv3 ones: "dinov3") -> notice of the encoder's initial weights
     "convnext_tiny": "The encoder was initialised with torchvision's ConvNeXt-T ImageNet-1k "
                      "weights (ConvNeXt_Tiny_Weights.IMAGENET1K_V1), distributed with "
                      "torchvision under the BSD 3-Clause licence; ImageNet's terms of access "
                      "cover the images they were trained on. The fine-tuned encoder is part of "
                      "model.safetensors; the ConvNeXt code comes from torchvision at runtime.",
+    "convnext_small": "The encoder was initialised with torchvision's ConvNeXt-S ImageNet-1k "
+                      "weights (ConvNeXt_Small_Weights.IMAGENET1K_V1), distributed with "
+                      "torchvision under the BSD 3-Clause licence; ImageNet's terms of access "
+                      "cover the images they were trained on. The fine-tuned encoder is part of "
+                      "model.safetensors; the ConvNeXt code comes from torchvision at runtime.",
     "dinov3": "The encoder was initialised with Meta's DINOv3 weights ({repo} at revision "
               "{revision}), licensed under the DINOv3 License ({url}). The fine-tuned encoder "
               "in model.safetensors is derived from them, so the DINOv3 License applies to it "
-              "in addition to CC BY-NC-SA 4.0. The ViT code comes from transformers at runtime.",
+              "in addition to CC BY-NC-SA 4.0. The {code} code comes from transformers at "
+              "runtime.",
     "none": "The encoder was trained from scratch; no third-party weights are included.",
 }
+DINOV3_CODE = {"dinov3_vits16": "ViT", "dinov3_vitb16": "ViT",
+               "dinov3_convnext_tiny": "ConvNeXt"}  # transformers model of each DINOv3 encoder
 REFERENCES = {
     "cubicasa5k": "Kalervo et al. 2019, CubiCasa5K: A Dataset and an Improved Multi-Task Model "
                   "for Floorplan Image Analysis (Zenodo 2613548)",
@@ -119,16 +130,26 @@ def read_run(run_dir):
     return run | {"name": run_dir.name, "minutes": minutes}
 
 
+def backbone_settings(backbone):
+    """(settings kept as the backbone's entry, shared settings, its DINOv3 Hub setting or None)."""
+    if backbone in rooms.DINOV3:
+        return DINOV3_SETTINGS, DINOV3_SHARED, "DINOV3_HUB"
+    if backbone in DINOV3_CONVNEXT_HUB:
+        return DINOV3_CONVNEXT_SETTINGS, (), "DINOV3_CONVNEXT_HUB"
+    return (), (), None  # torchvision ConvNeXt, "none": architecture and taps in the code
+
+
 def release_config(run):
     """config.json: the settings that rebuild RoomNet and run its decode, TTA and provenance."""
     settings, result = run["settings"]["settings"], run["result"]
     backbone = settings["ROOM_BACKBONE"]
+    own, shared, hub_setting = backbone_settings(backbone)
     chosen = {k: settings[k] for k in SETTINGS}
+    chosen |= {k: settings[k][backbone] for k in own}
+    chosen |= {k: settings[k] for k in shared}
     hub = None
-    if backbone in rooms.DINOV3:
-        chosen |= {k: settings[k][backbone] for k in DINOV3_SETTINGS}
-        chosen |= {k: settings[k] for k in DINOV3_SHARED}
-        hub = dict(zip(("repo", "revision"), settings["DINOV3_HUB"][backbone], strict=True))
+    if hub_setting:
+        hub = dict(zip(("repo", "revision"), settings[hub_setting][backbone], strict=True))
     return {
         "model": "planformer_rooms", "version": result["version"],
         "experiment": run["settings"]["experiment"], "seed": run["settings"]["seed"],
@@ -157,6 +178,14 @@ def check_imports(path):
     if wrong:
         raise InvalidInput(f"{path.name} imports {sorted(wrong)}: the release runs without "
                            f"trajanos on {IMPORTS} (+ {LAZY} inside functions)")
+
+
+def notice(config):
+    """Third-party notice of the encoder's initial weights (DINOv3: repository and licence)."""
+    hub, backbone = config["dinov3_hub"], config["backbone"]
+    if hub:
+        return NOTICES["dinov3"].format(**hub, url=DINOV3_LICENCE_URL, code=DINOV3_CODE[backbone])
+    return NOTICES[backbone]
 
 
 def num(v, digits=1, sign=False):
@@ -217,12 +246,15 @@ def model_card(run, seeds, compare, overlap, config):
     }]}]
     yaml_text = yaml.safe_dump(front, sort_keys=False, allow_unicode=True)
 
+    terms = LICENCE_SHORT  # The data's licence; DINOv3-derived weights add their own
+    if hub:
+        terms += f" and, for its encoder, the [DINOv3 License]({DINOV3_LICENCE_URL})"
     intro = (
         f"`{TITLE}` is the dense room stage of PlanFormer: it turns a {frame} × {frame} "
         f"floor-plan raster into room polygons with {len(categories)} room types and window and "
         f"door segments. It is trained on CubiCasa5K, built on {name} with "
         f"~{num(cost['parameters'] / 1e6)}M parameters, and released for **research only** "
-        f"under {LICENCE_SHORT}.")
+        f"under {terms}.")
 
     tta_feature = (
         f"**Eight-view test-time augmentation**: probabilities are averaged over the flips and "
@@ -495,14 +527,12 @@ def model_card(run, seeds, compare, overlap, config):
         "- The maps are probabilities from one training run per seed; they are not calibrated.",
     ])
 
-    notice = NOTICES["dinov3" if hub else backbone].format(
-        **(hub or {}), url=DINOV3_LICENCE_URL)
     licence = (
         f"# License\n\n"
         f"Weights, configuration and code are licensed under {LICENCE_NAME} ({LICENCE_URL}), "
         f"because the training data, CubiCasa5K, is. Use them "
         f"for non-commercial research, credit CubiCasa5K and this work, and share adaptations "
-        f"under the same licence. {notice} See `LICENSE` for the notices.")
+        f"under the same licence. {notice(config)} See `LICENSE` for the notices.")
 
     year = test["tested_at"][:4]
     citation = (
@@ -526,9 +556,6 @@ def model_card(run, seeds, compare, overlap, config):
 
 def licence_file(run, config):
     """LICENSE: the CC BY-NC-SA 4.0 reference, the data attribution and third-party notices."""
-    hub = config["dinov3_hub"]
-    notice = NOTICES["dinov3" if hub else config["backbone"]].format(
-        **(hub or {}), url=DINOV3_LICENCE_URL)
     return (
         f"{TITLE}: weights, configuration and code in this repository\n"
         f"Copyright (c) {run['test']['tested_at'][:4]} {AUTHOR[1]} {AUTHOR[0]}\n\n"
@@ -539,7 +566,7 @@ def licence_file(run, config):
         f"trained on CubiCasa5K ({REFERENCES['cubicasa5k']}), which is licensed CC BY-NC-SA "
         f"4.0.\n\n"
         f"Third-party notices\n\n"
-        f"- {notice}\n"
+        f"- {notice(config)}\n"
         f"- Evaluation: the test metrics come from the official Raster2Seq evaluation code "
         f"({R2S_CODE_URL}, commit {R2S_COMMIT}); no Raster2Seq code or weights are included.\n"
         f"- planformer_rooms.py: model and decode code of the PlanFormer room stage, under the "
@@ -659,9 +686,8 @@ def export(run_dir, seed_dirs=(), out_dir=OUT_DIR, repo=None):
 
     # The trajanos side of the equivalence check rebuilds RoomNet from the current settings
     current, settings = engine.config_snapshot(), run["settings"]["settings"]
-    names = SETTINGS + (DINOV3_SETTINGS + DINOV3_SHARED
-                        if settings["ROOM_BACKBONE"] in rooms.DINOV3 else ())
-    differ = [k for k in names if settings[k] != current[k]]
+    own, shared, _ = backbone_settings(settings["ROOM_BACKBONE"])
+    differ = [k for k in SETTINGS + own + shared if settings[k] != current[k]]
     if differ:
         raise InvalidInput(f"{differ} of the run differ from the current settings: export with "
                            f"TRAJANOS_EXPERIMENT={run['settings']['experiment']}")

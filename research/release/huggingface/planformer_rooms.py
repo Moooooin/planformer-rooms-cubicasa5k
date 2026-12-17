@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 from scipy import ndimage
 from torch import nn
-from torchvision.models import convnext_tiny
+from torchvision.models import convnext_small, convnext_tiny
 
 if torch.cuda.is_available():
     DEVICE = torch.device("cuda")
@@ -20,6 +20,14 @@ elif torch.backends.mps.is_available():
 else:
     DEVICE = torch.device("cpu")
 DINOV3 = ("dinov3_vits16", "dinov3_vitb16")
+# ConvNeXt encoders tapped after each of their four stages (strides 4, 8, 16, 32): torchvision's
+# architecture, or transformers' DINOv3ConvNextModel of DINOV3_CONVNEXT_ARCH
+CONVNEXT = {"convnext_tiny": convnext_tiny, "convnext_small": convnext_small}
+DINOV3_CONVNEXT = ("dinov3_convnext_tiny",)
+CONVNEXT_DIMS = (96, 192, 384, 768)  # Channels after the four stages (all ConvNeXt encoders)
+DINOV3_CONVNEXT_ARCH = {"depths": [3, 3, 9, 3], "hidden_sizes": list(CONVNEXT_DIMS),
+                        "hidden_act": "gelu", "layer_norm_eps": 1e-6, "drop_path_rate": 0.0,
+                        "num_channels": 3}  # ConvNeXt-T, as trajanos rooms.DINOV3_CONVNEXT_ARCH
 # uint8 maps of predict_maps: semantic class (0 background, room category + 1), then boundary,
 # window, door and corner probabilities * 255, then the corner offsets dx, dy * 255 (px centres at
 # integers: a vertex v lies in cell round(v) at offset v + 0.5 - cell in [0, 1))
@@ -108,14 +116,21 @@ class Encoder(nn.Module):
     """ROOM_BACKBONE as maps at strides 4, 8, 16, 32 of its input; channels in self.dims."""
 
     def __init__(self, settings):
-        """convnext_tiny (all four stages), DINOv3 with a simple pyramid, or "none"."""
+        """ConvNeXt (torchvision or DINOv3, four stages), DINOv3 ViT with a pyramid, or "none"."""
         super().__init__()
         self.name = settings["ROOM_BACKBONE"]
         self.register_buffer("mean", torch.tensor(settings["PIXEL_MEAN"]).view(1, 3, 1, 1))
         self.register_buffer("std", torch.tensor(settings["PIXEL_STD"]).view(1, 3, 1, 1))
-        if self.name == "convnext_tiny":
-            self.net = convnext_tiny(weights=None).features  # Stem, stage 1, down, stage 2, ...
-            self.taps, self.dims = (1, 3, 5, 7), (96, 192, 384, 768)
+        if self.name in CONVNEXT:
+            self.net = CONVNEXT[self.name](weights=None).features  # Stem, stage 1, down, ...
+            self.taps, self.dims = (1, 3, 5, 7), CONVNEXT_DIMS
+        elif self.name in DINOV3_CONVNEXT:
+            # Only DINOv3 backbones need transformers
+            from transformers import DINOv3ConvNextConfig, DINOv3ConvNextModel
+
+            net = DINOv3ConvNextModel(DINOv3ConvNextConfig(**DINOV3_CONVNEXT_ARCH))
+            self.net = net.model.stages  # Down + blocks per stage; the final norm is not used
+            self.taps, self.dims = (0, 1, 2, 3), CONVNEXT_DIMS
         elif self.name in DINOV3:
             # Four ViT blocks at stride 16 -> strides 4, 8, 16, 32 (ViTDet-style simple pyramid)
             self.net = Backbone(settings)  # Normalises its input itself

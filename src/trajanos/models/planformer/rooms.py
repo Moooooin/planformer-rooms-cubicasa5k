@@ -79,7 +79,12 @@ DINOV3 = ("dinov3_vits16", "dinov3_vitb16")
 CONVNEXT = {"convnext_tiny": (convnext_tiny, ConvNeXt_Tiny_Weights.IMAGENET1K_V1),
             "convnext_small": (convnext_small, ConvNeXt_Small_Weights.IMAGENET1K_V1)}
 CONVNEXT_DIMS = (96, 192, 384, 768)  # Channels after the four stages (tiny and small alike)
-DINOV3_CONVNEXT_ARCH = {"depths": [3, 3, 9, 3], "hidden_sizes": list(CONVNEXT_DIMS)}  # Tiny
+# DINOv3 ConvNeXt-T architecture: every field of the Hub config.json at the pinned revision that
+# shapes the forward pass; the Hub config must agree before weights load, and the rebuild from a
+# checkpoint (pretrained=False) uses exactly these values
+DINOV3_CONVNEXT_ARCH = {"depths": [3, 3, 9, 3], "hidden_sizes": list(CONVNEXT_DIMS),
+                        "hidden_act": "gelu", "layer_norm_eps": 1e-6, "drop_path_rate": 0.0,
+                        "num_channels": 3}
 DEGRADE_SEED = 0  # Noise of the degraded val copies (degraded): the same images in every run
 SHIFT = 4  # Fractional bits of the cv2 drawing calls (1 / 16 px)
 # Note: True recomputes activations in the backward pass (less memory, about 30 % slower); the
@@ -102,7 +107,7 @@ def dinov3_convnext(name, pretrained=True):
     net, info = DINOv3ConvNextModel.from_pretrained(repo, revision=revision, dtype=torch.float32,
                                                     output_loading_info=True)
     wrong = {k: getattr(net.config, k) for k, v in DINOV3_CONVNEXT_ARCH.items()
-             if list(getattr(net.config, k)) != v}
+             if getattr(net.config, k) != v}
     if wrong or any(info.values()):
         raise InvalidInput(f"{repo}@{revision[:12]} is not the {name} of DINOV3_CONVNEXT_ARCH: "
                            f"config {wrong}, loading {({k: v for k, v in info.items() if v})}")
