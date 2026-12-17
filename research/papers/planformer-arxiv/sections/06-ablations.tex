@@ -40,7 +40,8 @@ per image. \res{AblationSentence}
 and exports of varying resolution. Three fixed degraded copies of the validation images apply,
 in this order, a line and paper tone, a loss of resolution (down- and upsampling), Gaussian
 blur, sensor noise and JPEG compression, with one value per effect and level (\res{DegradeLevels}).
-The geometry is unchanged, so the ground truth stays exact. \Cref{tab:degraded} gives the
+The geometry is unchanged, so the ground truth stays exact (\cref{fig:degraded}).
+\Cref{tab:degraded} gives the
 validation Room F1 of every candidate and of the variant trained with these effects. For the
 finalist, Room F1 changes by \res{DegLight}, \res{DegMedium} and \res{DegStrong} points at the
 light, medium and strong level; for the variant trained with the effects, by
@@ -55,6 +56,14 @@ light, medium and strong level; for the variant trained with the effects, by
     candidate. None of these numbers was scored on test.}
   \label{tab:degraded}
 \end{table}
+
+\begin{figure}[t]
+  \centering
+  \genfigure{val_degraded_examples}{degraded validation images (research/figures/rooms.py)}
+  \caption{Two validation images, clean and at the three levels of print and scan effects used
+    for \cref{tab:degraded}.}
+  \label{fig:degraded}
+\end{figure}
 
 \paragraph{Decode tuning.} For the finalist, the coordinate search changes the objective (the
 mean of the five official validation F1 scores) by \res{DecodeGain} points on average over the

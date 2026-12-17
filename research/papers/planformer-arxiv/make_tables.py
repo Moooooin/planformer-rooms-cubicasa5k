@@ -80,7 +80,8 @@ CHANGES = {"rooms_dinov3_s": "with the DINOv3 ViT-S/16 encoder",
            "rooms_512": "with the 512 px rendering as input", "rooms_convnext_b8": "at batch 8",
            "rooms_scan": "with print and scan effects in training"}
 DEGRADED = (*CANDIDATES, "rooms_scan")  # Rows of the degraded-val table (val_degraded.json)
-FIGURE_NAMES = ("study_a_test", "study_a_differences", "study_a_examples")  # + val_curves
+FIGURE_NAMES = ("study_a_test", "study_a_differences", "study_a_examples",
+                "val_degraded_examples")  # + val_curves
 
 # What a pending marker names when an input is missing
 NO_TEST = "test (study\\_a\\_rooms.py)"

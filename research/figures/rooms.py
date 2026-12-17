@@ -21,6 +21,7 @@ NAMES = {
 PUBLISHED = {"room_f1": 88.7, "corner_f1": 59.4, "angle_f1": 37.4, "room_sem_f1": 63.8,
              "window_door_f1": 77.8}  # Raster2Seq, CubiCasa5K test (paper v3, Table 10)
 EXAMPLES = 4  # Rows of the example figure
+DEGRADED_EXAMPLES = (3, 120)  # Val images of the degraded-copy figure (never test images)
 FRAME = 256  # Evaluation frame px of images, GT and predictions
 
 
@@ -207,14 +208,43 @@ def plot_examples(images, records, planformer, raster2seq, out):
     style.save(fig, out / "study_a_examples")
 
 
+def plot_degraded(images, out):
+    """Val images clean and at each ROOM_DEGRADE level (the degraded val copies)."""
+    from trajanos.models.planformer import rooms
+    from trajanos.models.planformer.config import ROOM_DEGRADE
+
+    fig, axes = plt.subplots(len(images), 1 + len(ROOM_DEGRADE),
+                             figsize=(2.5 * (1 + len(ROOM_DEGRADE)), 2.6 * len(images)))
+    for row, image in enumerate(images):
+        panels = [("Clean", image)] + [(name.title(), rooms.degraded(image[None], effects)[0])
+                                       for name, effects in ROOM_DEGRADE.items()]
+        for ax, (title, panel) in zip(axes[row], panels, strict=True):
+            ax.imshow(panel, interpolation="nearest")
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.grid(False)
+            for spine in ax.spines.values():
+                spine.set_visible(False)
+            if row == 0:
+                ax.set_title(title, loc="center")
+    fig.tight_layout()
+    style.save(fig, out / "val_degraded_examples")
+
+
 def main():
     """Learning curves of run folders; Study A figures when --compare is given."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="*", type=Path, help="Room run folders with metrics.jsonl")
     parser.add_argument("--compare", type=Path, help="study_a_rooms.py output (rooms_compare)")
     parser.add_argument("--out", type=Path, default=Path("data/figures/rooms"))
+    parser.add_argument("--degraded", action="store_true", help="val images at each degradation")
     args = parser.parse_args()
     style.apply()
+    if args.degraded:
+        from trajanos.models.planformer.config import ROOM_DATASET_DIR
+
+        images = np.load(ROOM_DATASET_DIR / "val" / "images_256.npy", mmap_mode="r")
+        plot_degraded([np.asarray(images[i]) for i in DEGRADED_EXAMPLES], args.out)
     runs = [load_run(folder) for folder in args.runs]
     for run in runs:
         plot_run(run, args.out)
