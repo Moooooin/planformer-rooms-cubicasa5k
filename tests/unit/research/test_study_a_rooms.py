@@ -181,3 +181,45 @@ def test_finalist_is_chosen_on_val_by_the_frozen_rule(tmp_path, monkeypatch):
     assert study_a_finalist.select(study_a_finalist.candidates(tmp_path))[0] == "rooms_dinov3_b"
     with pytest.raises(InvalidInput, match="lack finished seeds"):
         study_a_finalist.select({})
+
+
+def test_val_reference_is_paired_by_house(tmp_path, monkeypatch):
+    """TU-ROOM-14 (M2): Val comparison: Raster2Seq reproduced per image, paired, unseen subset."""
+    from research.experiments import study_a_val
+
+    # Val images 1..6 in houses 1, 2, 3 (ids as house * 10 + floor); image 6 seen in train
+    data = tmp_path / "cubicasa5k_r2s"
+    (data / "coco" / "annotations").mkdir(parents=True)
+    (data / "coco" / "annotations" / "val_image_id_mapping.json").write_text(json.dumps(MAPPING))
+    images = [{"image_id": str(i)} for i in MAPPING.values()]
+    monkeypatch.setattr(study_a_val, "ROOM_DATASET_DIR", data)
+    monkeypatch.setattr(study_a_val, "records", lambda split: images)
+    monkeypatch.setattr(study_a_val, "seen_in_train", lambda images: {"6"})
+    monkeypatch.setattr(study_a_rooms, "score", stand_in)
+    monkeypatch.setattr("research.baselines.raster2seq.PRODUCT_MODE", False)
+
+    def predictions(rooms):
+        """Predictions with rooms[i] rooms on image i."""
+        return [{"image_id": str(i), "rooms": [{"polygon": SQUARE, "category": 1}] * n,
+                 "openings": []} for i, n in zip(MAPPING.values(), rooms, strict=True)]
+
+    r2s_rooms = [7, 8, 9, 8, 7, 9]
+    r2s = tmp_path / "r2s_val"
+    r2s.mkdir()
+    (r2s / "predictions.json").write_text(json.dumps(predictions(r2s_rooms)))
+    (r2s / "reproduction.json").write_text(json.dumps({"room_f1": full_f1(r2s_rooms)}))
+    runs = []
+    for seed in (42, 43):
+        run = tmp_path / f"run-s{seed}"
+        run.mkdir()
+        (run / "predictions_val.json").write_text(json.dumps(predictions([10] * 6)))
+        runs.append(run)
+
+    result = study_a_val.compare_val(runs, r2s)
+    row = result["metrics"]["room_f1"]
+    assert row["raster2seq"] == pytest.approx(full_f1(r2s_rooms))
+    assert row["planformer"] == pytest.approx(full_f1([10] * 6)) and row["difference_ci95"][0] > 0
+    assert result["unseen"]["images"] == 5
+    (r2s / "reproduction.json").write_text(json.dumps({"room_f1": 50.0}))
+    with pytest.raises(ValueError, match="reproduce"):
+        study_a_val.compare_val(runs, r2s)
