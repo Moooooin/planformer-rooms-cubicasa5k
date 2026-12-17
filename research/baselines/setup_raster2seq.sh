@@ -12,10 +12,12 @@ HF_REVISION="58e66d2887a581e4c9750a905872901ea92e4318"
 CHECKPOINT="cubicasa5k"  # Hugging Face subfolder: checkpoint.pth (1.45 GB) + config.json
 PYTHON_VERSION="3.13"
 PATCHES="$REPO/research/baselines/raster2seq_patches.md"  # Every diff block there is applied
-# Relaxed pins of requirements.txt (py3.10 / torch 2.3.1 upstream) + preprocessing + orjson for us
-PACKAGES="torch torchvision numpy scipy opencv-python-headless matplotlib imageio pillow fvcore
-iopath cloudpickle omegaconf timm shapely huggingface_hub pycocotools descartes webcolors plotly
-scikit-image svgpathtools plyfile tqdm orjson"
+# Relaxed pins of requirements.txt (py3.10 / torch 2.3.1 upstream) + preprocessing + orjson for us.
+# torch and torchvision pinned to the versions of the frozen CPU reproduction (88.48): newer torch
+# releases lack torch.jit.script, which the model code uses at import (seen on Colab, 17 Dec 2026)
+PACKAGES="torch==2.15.0 torchvision==0.29.2 numpy scipy opencv-python-headless matplotlib imageio
+pillow fvcore iopath cloudpickle omegaconf timm shapely huggingface_hub pycocotools descartes
+webcolors plotly scikit-image svgpathtools plyfile tqdm orjson"
 
 # Checkout at the pinned commit (kept when present)
 if [ ! -f "$R2S_DIR/eval.py" ]; then

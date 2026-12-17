@@ -326,6 +326,12 @@ if __name__ == "__main__":
     parser.add_argument("--split", default="test", choices=("test", "val"))
     cli = parser.parse_args()
 
+    # The venv first matches setup_raster2seq.sh (idempotent: kept checkout, patches, checkpoint),
+    # so a venv built by an older version of the script gets its pinned packages before the run;
+    # online for its checkpoint check (the training processes of a session run Hub-offline)
+    env = {k: v for k, v in os.environ.items() if k != "HF_HUB_OFFLINE"} | {"R2S_DIR": str(R2S_DIR)}
+    subprocess.run(["bash", os.path.join(os.path.dirname(__file__), "setup_raster2seq.sh")],
+                   check=True, env=env)
     result = reproduce_cubicasa(cli.images, cli.device, cli.split)
     print(json.dumps({k: v for k, v in result.items() if k != "metrics"}, indent=2))
     for metric, rows in result["metrics"].items():
