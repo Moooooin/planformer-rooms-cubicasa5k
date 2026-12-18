@@ -108,9 +108,9 @@ the training or validation split, PlanFormer reaches \res{UnseenPf} and Raster2S
 
 \paragraph{Evaluator options.} Switching on Raster2Seq's overlap filter, and raising the room
 match threshold to an IoU of 0.75, changes the evaluator for both methods on the same
-predictions. The two middle rows of \cref{tab:robust} give the resulting comparisons. On
-validation, the overlap filter leaves PlanFormer's Room, Room semantic and Corner F1 unchanged,
-since its decode returns rooms that do not overlap.
+predictions. The two middle rows of \cref{tab:robust} give the resulting comparisons. The
+overlap filter changes PlanFormer's Room F1 by \res{OverlapPfDelta} points and Raster2Seq's by
+\res{OverlapRsDelta} points.
 
 \paragraph{Inference variants.} With one view instead of eight, PlanFormer's Room F1 is
 \res{NoTta} (\res{NoTtaDelta} points relative to eight views). With the default decode instead of

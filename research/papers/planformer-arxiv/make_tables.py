@@ -406,6 +406,11 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, ceiling=N
                            else pending(NO_TEST))
     m["UnseenSentence"] = (rule_sentence(unseen, "on the unseen layouts") if compare
                            else pending(NO_TEST))
+    overlap_row = compare["checks"]["overlap_filter"] if compare else None
+    m["OverlapPfDelta"] = (signed(overlap_row["planformer"] - room["planformer"]) if compare
+                           else pending(NO_TEST))
+    m["OverlapRsDelta"] = (signed(overlap_row["raster2seq"] - room["raster2seq"]) if compare
+                           else pending(NO_TEST))
     variants = compare["variants_room_f1"] if compare else {}
     pf_room = room["planformer"] if compare else None
     m["NoTta"] = precise(variants["no_tta"]) if compare else pending(NO_TEST)
