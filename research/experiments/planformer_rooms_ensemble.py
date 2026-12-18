@@ -38,6 +38,9 @@ from trajanos.models.planformer.config import (
     RUN_SEEDS,
 )
 
+# Settings that name a run's seed and folders, not its configuration: they differ between the
+# seeds of one configuration by design (config.py, derived settings)
+SEED_SETTINGS = ("RUN_SEED", "RUN_NAME", "RUN_DIR", "CHECKPOINT_DIR", "MIRROR_DIR")
 # Pre-registered (Study A amendment, 17 Dec 2026): the probabilities of the finalist's RUN_SEEDS
 # models are averaged (8 views each) before one decode, tuned on val like a single run's; scored
 # on test once, as a descriptive secondary row next to the primary mean of seeds
@@ -51,7 +54,9 @@ def members(run_dirs):
     models, records = [], []
     for run_dir in map(Path, run_dirs):
         started = orjson.loads((run_dir / "settings.json").read_bytes())
-        changed = engine.changed_settings(started["settings"], engine.config_snapshot())
+        changed = [k for k in engine.changed_settings(started["settings"],
+                                                      engine.config_snapshot())
+                   if k not in SEED_SETTINGS]  # Every seed is compared as configuration only
         if started["experiment"] != EXPERIMENT or changed:
             raise InvalidInput(f"{run_dir} is not a run of {EXPERIMENT} at the current settings "
                                f"{changed}")

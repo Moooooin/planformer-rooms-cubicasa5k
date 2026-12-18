@@ -496,7 +496,7 @@ def test_convnext_encoders_give_four_strides(name):
 
 def test_ensemble_and_degraded_val_of_finished_runs(rooms_run, monkeypatch):
     """TU-ROOM-18 (M2): Ensemble of finalist seeds: val-tuned decode, test once; degraded val."""
-    monkeypatch.setattr(config, "RUN_SEEDS", (config.RUN_SEED,))  # An ensemble of one seed
+    monkeypatch.setattr(config, "RUN_SEEDS", (42, 43))  # Two seeds, each a run of its own
     run = rooms_run.use("one")
     rooms_run.run()
     rooms_run.run("--degraded")
@@ -505,6 +505,17 @@ def test_ensemble_and_degraded_val_of_finished_runs(rooms_run, monkeypatch):
     assert all(0 <= v["room_f1"] <= 100 for v in degraded["levels"].values())
     result = orjson.loads((run / "result.json").read_bytes())
     assert degraded["clean"]["room_f1"] == result["val"]["room_f1"]
+
+    # The second seed: its seed-derived settings (seed, run name, folders) differ from the first
+    for name, value in (("RUN_SEED", 43), ("RUN_NAME", f"{config.EXPERIMENT}-s43")):
+        monkeypatch.setattr(config, name, value)
+    second = rooms_run.use("two")
+    shared = run.parent / "models"  # One registry for both seeds, as on Colab
+    monkeypatch.setattr(trajanos.config, "MODEL_DIR", shared)
+    monkeypatch.setattr(registry, "MODEL_DIR", shared)
+    monkeypatch.setattr(registry, "REGISTRY_PATH", shared / "registry.json")
+    rooms_run.run()
+    second_result = orjson.loads((second / "result.json").read_bytes())
 
     # Two copies of one model: the same maps as the model alone (uint8 rounding)
     model = rooms.RoomNet("none", pretrained=False)
@@ -520,19 +531,20 @@ def test_ensemble_and_degraded_val_of_finished_runs(rooms_run, monkeypatch):
 
     def ensemble(*argv):
         """Execute planformer_rooms_ensemble.py with arguments, in this process."""
-        monkeypatch.setattr(sys, "argv", ["planformer_rooms_ensemble", str(run), "--out",
-                                          str(out), *argv])
+        monkeypatch.setattr(sys, "argv", ["planformer_rooms_ensemble", str(run), str(second),
+                                          "--out", str(out), *argv])
         runpy.run_module("research.experiments.planformer_rooms_ensemble", run_name="__main__")
 
     with pytest.raises(InvalidInput, match="finalist"):
         ensemble()
     rooms_run.finalist.write_text(json.dumps(
         {"experiment": config.EXPERIMENT,
-         "runs": {f"{config.EXPERIMENT}-s{config.RUN_SEED}": result["sha256"]}}))
+         "runs": {f"{config.EXPERIMENT}-s42": result["sha256"],
+                  f"{config.EXPERIMENT}-s43": second_result["sha256"]}}))
     ensemble("--test")
     tuned = orjson.loads((out / "result.json").read_bytes())
-    assert tuned["members"][0]["sha256"] == result["sha256"] and set(tuned["val"]) >= {
-        "room_f1", "window_door_released_f1"}
+    assert [m["sha256"] for m in tuned["members"]] == [result["sha256"], second_result["sha256"]]
+    assert set(tuned["val"]) >= {"room_f1", "window_door_released_f1"}
     assert orjson.loads((out / "decode.json").read_bytes())["split"] == "val"
     test = orjson.loads((out / "test.json").read_bytes())
     assert test["images"] == 3 and test["decode"] == tuned["decode"]
