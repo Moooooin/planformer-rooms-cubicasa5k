@@ -1,54 +1,54 @@
 % Introduction: the task, why a protocol-identical comparison, contributions, the claim (variant).
 \section{Introduction}\label{sec:introduction}
 
-Raster floor plans include scans of paper drawings, exports from drawing
-software and pictures in listings. Before such a plan can be checked, edited or simulated, its
-rooms have to become polygons with a type. CubiCasa5K~\cite{kalervo2019cubicasa5k} is the
-standard public benchmark for this step on real plans, and Raster2Seq~\cite{phung2026raster2seq}
-reports the highest Room F1 on it, 88.7 on the official test split. A literature check on
-16 December 2026 found no later method that reports a higher CubiCasa5K Room F1 under this
-protocol.
+Raster floor plans come as scans of paper drawings, exports from drawing software and pictures
+in listings. Before such a plan can be checked, edited or simulated, its rooms have to become
+polygons with a type. CubiCasa5K~\cite{kalervo2019cubicasa5k} is the standard public benchmark
+for this step on real plans. Raster2Seq~\cite{phung2026raster2seq} reports the highest Room F1
+on it, 88.7 on the official test split, and a literature check on 16 December 2026 found no
+later method with a higher CubiCasa5K Room F1 under this protocol.
 
-The methods behind the recent progress predict polygons directly. HEAT classifies candidate
-edges between detected corners~\cite{chen2022heat}, RoomFormer decodes rooms and their corners as
-two levels of queries~\cite{yue2023roomformer}, PolyRoom and FRI-Net refine this with room-aware
-queries and room-wise implicit functions~\cite{liu2024polyroom,xu2024frinet}, and Raster2Seq
-generates the corners of every room as a token sequence with an autoregressive transformer. Its
-training takes about 35 GPU hours on one A6000. Dense prediction, the route of the earlier
-raster-to-vector work~\cite{liu2017raster,kalervo2019cubicasa5k}, has to our knowledge not been
-compared with these decoders under the same inputs and scorer, with a current pretrained
-encoder.
+The recent progress comes from methods that predict polygons directly. HEAT classifies
+candidate edges between detected corners~\cite{chen2022heat}, RoomFormer decodes rooms and
+their corners as two levels of queries~\cite{yue2023roomformer}, PolyRoom and FRI-Net refine
+this with room-aware queries and room-wise implicit functions~\cite{liu2024polyroom,xu2024frinet},
+and Raster2Seq generates the corners of every room as a token sequence with an autoregressive
+transformer (about 35 GPU hours of training on one A6000). But dense prediction, the route of
+the earlier raster-to-vector work~\cite{liu2017raster,kalervo2019cubicasa5k}, has to our
+knowledge not been compared with these decoders under the same inputs and scorer and with a
+current pretrained encoder.
 
 Such a comparison is easy to get wrong. Room F1 on CubiCasa5K depends on the preprocessing that
 crops and resizes each plan, on the matching rules of the evaluator and on the ground-truth
-variant of doors and windows. While reproducing Raster2Seq we found that its released
-preprocessing stores doors and windows as rectangles. Converting these annotations to centre
-lines recovers the published window and door F1 (\cref{sec:protocol}). A comparison with numbers
-copied from another paper inherits every such difference. We compare against a reproduction
-using Raster2Seq's official code and released checkpoint. Both systems share the test images,
-annotations and scorer. The protocol was frozen on 16 December 2026, amended on the same day
-after a pipeline audit, and amended again on 17 December. All three versions preceded the first
-PlanFormer test score.
+variant of doors and windows. While reproducing Raster2Seq, we found that its released
+preprocessing stores doors and windows as rectangles, and converting them to center lines
+recovers the published window and door F1 (\cref{sec:protocol}). A comparison with numbers
+copied from another paper inherits every such difference. So we compare against a reproduction
+with Raster2Seq's official code and released checkpoint, and both systems share the test
+images, annotations and scorer. The protocol was frozen on 16 December 2026, amended the same
+day after a pipeline audit and amended again on 17 December. All three versions precede the
+first PlanFormer test score.
 
-The contributions are the following.
+The paper makes four contributions.
 \begin{itemize}
   \setlength\itemsep{0.2em}
   \item \textbf{A dense room stage} (\cref{sec:method}). A ConvNeXt or DINOv3 encoder and a
-    UNet decoder predict room-type, boundary, window, door and corner maps at the evaluation
-    frame. A deterministic decode with ten settings tuned on validation only turns the maps,
-    averaged over eight dihedral views, into typed room polygons and opening segments.
+    UNet decoder predict room-type, boundary, window, door and corner maps in the evaluation
+    frame. The maps are averaged over eight dihedral views, and a deterministic decode with
+    ten settings tuned on validation only turns them into typed room polygons and opening
+    segments.
   \item \textbf{A reproduction of Raster2Seq with an identical scorer} (\cref{sec:protocol}).
-    Our scorer calls Raster2Seq's own evaluator and reproduces its official results file with
-    a maximum absolute difference of \res{ReproMaxDiff}. We also document the window and door
+    Our scorer calls Raster2Seq's own evaluator and reproduces its official results file
+    (maximum absolute difference \res{ReproMaxDiff}). We also document the window and door
     ground-truth discrepancy.
-  \item \textbf{A pre-registered, single-pass test comparison} (\cref{sec:protocol}). One
-    finalist is selected on validation by a rule that the code enforces, its three seeds are
-    scored on test once, and a paired bootstrap over building clusters decides with a
-    non-inferiority margin of 1.0 Room F1 point.
-  \item \textbf{A layout-overlap analysis of the official split} (\cref{sec:overlap}).
-    The audit flags \res{SeenImages} of 509 test images using training and validation
-    annotations and identifies \res{RepeatPairs} cross-building pairs within test. We repeat
-    the comparison on the unflagged images.
+  \item \textbf{A pre-registered, single-pass test comparison} (\cref{sec:protocol}). A rule
+    that the code enforces selects one finalist on validation, its three seeds are scored on
+    test once, and a paired bootstrap over building clusters decides with a non-inferiority
+    margin of 1.0 Room F1 point.
+  \item \textbf{A layout-overlap analysis of the official split} (\cref{sec:overlap}). Based
+    on training and validation annotations, the audit flags \res{SeenImages} of 509 test
+    images, and within test it finds \res{RepeatPairs} cross-building pairs. We repeat the
+    comparison on the unflagged images.
 \end{itemize}
 
 \ClaimIntro

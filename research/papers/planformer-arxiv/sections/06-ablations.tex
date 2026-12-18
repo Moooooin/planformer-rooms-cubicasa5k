@@ -3,57 +3,56 @@
 \section{Ablations on Validation}\label{sec:ablations}
 
 Every number in this section comes from the 503 validation images. None of these
-configurations was scored on test, and none of them can change the comparison of
+configurations was scored on test, so none of them can change the comparison of
 \cref{sec:results}. \Cref{tab:val} lists the \res{Candidates} candidate encoders and four
-variants of the ConvNeXt-T configuration, each changing one setting. All rows use the tuned decode and eight
-views, and the seed column gives the number of finished seeds behind each mean.
+variants of the ConvNeXt-T configuration that each change one setting. All rows use the tuned
+decode and eight views, and the seed column gives the number of finished seeds behind each mean.
 
 \begin{table*}[t]
   \centering\small
   \gentable{tab_val}{validation results (run folders)}
-  \caption{Validation F1 (\%) on 503 images, tuned decode and eight views, mean over the finished
-    seeds. Mean: mean of the five official F1 scores. Decode gain: tuning objective after minus
-    before the decode tuning. Hours: training wall clock per seed, validation included.
-    $^\dagger$: finalist by the frozen rule. The rows below the line change one setting of the
-    ConvNeXt-T configuration and were never candidates.}
+  \caption{Validation F1 (\%) on 503 images, tuned decode and eight views, mean over the
+    finished seeds. Mean: mean of the five official F1 scores. Decode gain: tuning objective
+    after minus before the decode tuning. Hours: training wall clock per seed, validation
+    included. $^\dagger$: finalist by the frozen rule. The rows below the line change one
+    setting of the ConvNeXt-T configuration and were never candidates.}
   \label{tab:val}
 \end{table*}
 
 \paragraph{Encoder.} The candidates differ only in the encoder. ConvNeXt-T and ConvNeXt-S with
-ImageNet-1k weights and ConvNeXt-T with DINOv3 weights feed the decoder at four strides; DINOv3
+ImageNet-1k weights and ConvNeXt-T with DINOv3 weights feed the decoder at four strides. DINOv3
 ViT-S/16 and ViT-B/16 feed it through the simple pyramid of \cref{sec:network}. The DINOv3
-ConvNeXt-T shares the architecture of the default and differs only in its pre-training, so it
+ConvNeXt-T has the same architecture as the default and differs only in its pre-training. So it
 separates the effect of the DINOv3 weights from that of the single-stride ViT features. By the
-frozen rule the finalist is \res{Finalist}, with a mean validation Room F1 of
+frozen rule, the finalist is \res{Finalist}, with a mean validation Room F1 of
 \res{FinalistRoom} and a mean of the five official F1 scores of \res{FinalistMean}.
 
-\paragraph{Variants.} Without the boundary map, its loss weight is zero and the decode takes
-the connected components of the room pixels directly, so neighbouring rooms separate only where
-the semantic map marks background between them or the watershed split cuts them. The 512\,px variant reads a $512\times512$
-rendering of the same crop instead of the upsampled $256\times256$ image. Its targets and scores
-stay in the official $256\times256$ frame. Batch 8 halves the batch for GPUs with 18\,GB of
-memory and is its own configuration, never pooled with the batch-16 seeds. The print-and-scan
-variant applies the effects described below to half of the training images, with values drawn
-per image. \res{AblationSentence}
+\paragraph{Variants.} Without the boundary map, its loss weight is zero and the decode takes the
+connected components of the room pixels directly. Neighboring rooms then separate only where
+the semantic map marks background between them or the watershed split cuts them. The 512\,px
+variant reads a $512\times512$ rendering of the same crop instead of the upsampled
+$256\times256$ image, while its targets and scores stay in the official $256\times256$ frame.
+Batch 8 halves the batch for GPUs with 18\,GB of memory and is its own configuration, never
+pooled with the batch-16 seeds. The print-and-scan variant applies the effects described below
+to half of the training images, with values drawn per image. \res{AblationSentence}
 
-\paragraph{Print and scan effects.}\label{sec:scan} Plans in practice arrive as prints, scans
-and exports of varying resolution. Three fixed degraded copies of the validation images apply,
-in this order, a line and paper tone, a loss of resolution (down- and upsampling), Gaussian
-blur, sensor noise and JPEG compression, with one value per effect and level (\res{DegradeLevels}).
+\paragraph{Print and scan effects.}\label{sec:scan} Real plans arrive as prints, scans and
+exports of varying resolution. Three fixed degraded copies of the validation images apply, in
+this order, a line and paper tone, a loss of resolution (down- and upsampling), Gaussian blur,
+sensor noise and JPEG compression, with one value per effect and level (\res{DegradeLevels}).
 The geometry is unchanged, so the ground truth stays exact (\cref{fig:degraded}).
-\Cref{tab:degraded} gives the
-validation Room F1 of every candidate and of the variant trained with these effects. For the
-finalist, Room F1 changes by \res{DegLight}, \res{DegMedium} and \res{DegStrong} points at the
-light, medium and strong level; for the variant trained with the effects, by
-\res{ScanDegLight}, \res{ScanDegMedium} and \res{ScanDegStrong} points.
+\Cref{tab:degraded} gives the validation Room F1 of every candidate and of the variant trained
+with these effects. For the finalist, Room F1 changes by \res{DegLight}, \res{DegMedium} and
+\res{DegStrong} points at the light, medium and strong level. For the variant trained with the
+effects, it changes by \res{ScanDegLight}, \res{ScanDegMedium} and \res{ScanDegStrong} points.
 
 \begin{table}[t]
   \centering\footnotesize
   \gentable{tab_degraded}{degraded validation (val\_degraded.json)}
-  \caption{Validation Room F1 (\%) on the 503 clean images and on three degraded copies of them,
-    tuned decode and eight views, mean over the seeds. $^\dagger$: finalist. Below the line: the
-    ConvNeXt-T configuration trained with print and scan effects on half of its images, never a
-    candidate. None of these numbers was scored on test.}
+  \caption{Validation Room F1 (\%) on the 503 clean images and on three degraded copies of
+    them, tuned decode and eight views, mean over the seeds. $^\dagger$: finalist. Below the
+    line: the ConvNeXt-T configuration trained with print and scan effects on half of its
+    images, never a candidate. None of these numbers was scored on test.}
   \label{tab:degraded}
 \end{table}
 
@@ -67,13 +66,12 @@ light, medium and strong level; for the variant trained with the effects, by
 
 \paragraph{Decode tuning.} For the finalist, the coordinate search changes the objective (the
 mean of the five official validation F1 scores) by \res{DecodeGain} points on average over the
-seeds, and \cref{tab:decode} lists the tuned values. Its effect on test appears in the
+seeds, and \cref{tab:decode} lists the tuned values. Its effect on test shows in the
 untuned-decode row of \cref{tab:robust}.
 
 \paragraph{Training time.} Among runs with local timing records, the longest took
-\res{TrainHoursMax} of wall-clock time. The protocol set a budget of 35 GPU hours per seed.
-\Cref{fig:curves} shows
-the validation scores per epoch of the finalist's first seed.
+\res{TrainHoursMax} of wall-clock time, against a protocol budget of 35 GPU hours per seed.
+\Cref{fig:curves} shows the validation scores per epoch of the finalist's first seed.
 
 \begin{figure}[t]
   \centering

@@ -33,6 +33,8 @@ from trajanos.models.planformer.config import (
 # each method's pipeline at ROOM_BATCH (PlanFormer decodes in ROOM_WORKERS processes)
 WARMUP = 10  # Untimed images before each timed pass (kernels, cuDNN autotuning, allocator)
 OUT = DATA_DIR / "runs" / "study_a" / "speed.json"
+R2S_PREDICTIONS = raster2seq.RUN_DIR / "eval_test_all_cuda" / "predictions.json"  # Its scored
+# test predictions in test order (the same official model on a GPU): output lengths
 
 
 def sync():
@@ -91,6 +93,37 @@ def batched(model, images, settings, pool):
             "peak_bytes": peak()}
 
 
+def raw_file(out):
+    """Raster2Seq's raw per-image times next to the speed file (measure_speed output)."""
+    return out.with_name(f"{out.stem}_raster2seq.json")
+
+
+def output_length(prediction):
+    """Corners plus polygons (rooms, doors and windows) of one Raster2Seq test prediction."""
+    shapes = prediction["rooms"] + prediction["openings"]
+    return sum(len(shape["polygon"]) + 1 for shape in shapes)
+
+
+def r2s_lengths(raw, predictions):
+    """Raster2Seq's output length and batch-1 ms per test image (None unless both align)."""
+    if raw is None or predictions is None or len(predictions) != len(raw["batch1_s"]):
+        return None
+    return np.array([output_length(p) for p in predictions]), 1000 * np.asarray(raw["batch1_s"])
+
+
+def length_fit(raw, predictions):
+    """Linear fit of Raster2Seq's batch-1 ms on its output length (None unless both align)."""
+    pairs = r2s_lengths(raw, predictions)
+    if pairs is None:
+        return None
+    lengths, ms = pairs
+    slope, intercept = np.polyfit(lengths, ms, 1)
+    return {"r": float(np.corrcoef(lengths, ms)[0, 1]), "ms_per_item": float(slope),
+            "intercept_ms": float(intercept), "protocol": int(lengths[0]),
+            "median": float(np.median(lengths)),
+            "share_shorter": float((lengths < lengths[0]).mean())}  # The protocol times image 0
+
+
 def hardware():
     """GPU, driver and CPU of this session."""
     gpu, driver = DEVICE.type, None
@@ -127,8 +160,7 @@ if __name__ == "__main__":
     subset = DATA_DIR / "runs" / "study_a" / "speed_images.npy"  # Local disk, never Drive
     subset.parent.mkdir(parents=True, exist_ok=True)
     np.save(subset, images)
-    r2s = raster2seq.measure_speed(subset, min(WARMUP, count), ROOM_BATCH,
-                                   args.out.with_name(f"{args.out.stem}_raster2seq.json"))
+    r2s = raster2seq.measure_speed(subset, min(WARMUP, count), ROOM_BATCH, raw_file(args.out))
     subset.unlink()
     r2s_out = {"torch": r2s["torch"], "cuda": r2s["cuda"], "gpu": r2s["gpu"],
                "parameters": r2s["parameters"], "commit": raster2seq.R2S_COMMIT,

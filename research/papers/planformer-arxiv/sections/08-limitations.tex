@@ -2,11 +2,11 @@
 % pre-training data, CC BY-NC-SA weights) and the remaining scope limits of Study A.
 \section{Limitations}\label{sec:limitations}
 
-\paragraph{Layout similarity.} The ground-truth audit flags \res{SeenPercent}\,\% of test
-images (\res{SeenImages} of 509). Flagged images have a high-scoring annotation candidate,
-and unflagged images may have similarities the shortlist misses. The audit measures annotation
-similarity. Its effect on training and model performance is unknown. The unflagged-subset
-comparison covers the two systems whose predictions we scored.
+\paragraph{Layout similarity.} The ground-truth audit flags \res{SeenPercent}\,\% of test images
+(\res{SeenImages} of 509). A flagged image has a high-scoring annotation candidate, and
+unflagged images may still have similarities the shortlist misses. The audit measures
+annotation similarity. Its effect on training and model performance is unknown. The
+unflagged-subset comparison covers only the two systems whose predictions we scored.
 
 \paragraph{Published comparisons.} Beyond Raster2Seq, every comparison uses published numbers.
 They may differ from ours in preprocessing, in the window and door ground truth and in the
@@ -14,16 +14,16 @@ evaluator version, and we did not reproduce them.
 
 \paragraph{Cost of the eight views.} The dihedral averaging runs the network eight times per
 image, \res{GflopsTta} instead of \res{Gflops} GFLOPs. The one-view row of \cref{tab:robust}
-shows what a single view gives up with the same weights. The decode adds CPU time on top of the
-network (\cref{sec:efficiency}).
+shows what a single view gives up with the same weights. And the decode adds CPU time on top of
+the network (\cref{sec:efficiency}).
 
 \paragraph{DINOv3 pre-training data.} DINOv3 is pre-trained on a curated set of web images whose
-content we cannot inspect. It may contain floor plans, including plans from the same sources
-as CubiCasa5K. The finalist uses DINOv3 pre-training. The system comparison measures the combined
-effects of the encoder, decoder, training and inference settings.
-The DINOv3 weights are distributed under Meta's own licence.
+content we cannot inspect. It may contain floor plans, including plans from the same sources as
+CubiCasa5K. The finalist uses DINOv3 pre-training. The system comparison measures the combined
+effect of the encoder, decoder, training and inference settings. The DINOv3 weights are
+distributed under Meta's own license.
 
-\paragraph{Licence of the weights.} CubiCasa5K is released under CC BY-NC-SA 4.0, so weights
+\paragraph{License of the weights.} CubiCasa5K is released under CC BY-NC-SA 4.0, so weights
 trained on it carry its non-commercial and share-alike terms, and we register them as research
 only. The Raster2Seq checkpoint is CC BY-NC 4.0 and its code MIT.
 
@@ -31,5 +31,5 @@ only. The Raster2Seq checkpoint is CC BY-NC 4.0 and its code MIT.
 alone. Raster2Seq's optional refinement with a vision-language model and a Raster2Seq retrained
 under our budget are not part of it. The ten decode settings are tuned on 503 validation images
 from the same distribution as the test split, so the tuned values may not transfer to other
-drawing styles. Checkpoints are selected per epoch with a stand-in for the official scorer. The
-training times of the two methods come from different GPUs.
+drawing styles. Checkpoints are selected per epoch with a stand-in for the official scorer. And
+the training times of the two methods come from different GPUs.

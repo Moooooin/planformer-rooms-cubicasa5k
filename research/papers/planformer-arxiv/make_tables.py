@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # Repo root: resea
 from research.baselines.raster2seq import PUBLISHED as R2S_PUBLISHED
 from research.baselines.raster2seq import RUN_DIR as R2S_RUNS
 from research.benchmarks import published
+from research.benchmarks.speed import R2S_PREDICTIONS as SPEED_PREDICTIONS
+from research.benchmarks.speed import length_fit, raw_file
 from research.experiments.planformer_rooms import FINALIST, OFFICIAL
 from research.experiments.study_a_finalist import CANDIDATES, TIE
 from research.experiments.study_a_rooms import (
@@ -42,6 +44,8 @@ R2S_CPU = REPO / R2S_EVAL / "reproduction.json"  # raster2seq.py: reproduction o
 R2S_GPU = REPO / R2S_RUNS / "eval_test_all_cuda" / "reproduction.json"  # Same, on a CUDA GPU
 SPEED_FILE = REPO / "data" / "runs" / "study_a" / "speed.json"  # research/benchmarks/speed.py:
 # both methods end to end on one GPU in one session, batch 1 and batched
+R2S_SPEED_FILE = raw_file(SPEED_FILE)  # Raster2Seq's per-image times in test order
+R2S_PREDICTIONS = REPO / SPEED_PREDICTIONS  # Its test predictions in test order: output lengths
 RUNS = REPO / MODEL_DIR / "planformer"  # Room run folders <experiment>-s<seed> (RUN_DIR default)
 COLAB_RUNS = REPO / "data" / "colab-downloads" / "runs" / "planformer_rooms"
 FIGURE_SOURCE = REPO / "data" / "figures" / "rooms"  # research/figures/rooms.py --out default
@@ -86,7 +90,7 @@ CHANGES = {"rooms_dinov3_s": "with the DINOv3 ViT-S/16 encoder",
            "rooms_scan": "with print and scan effects in training"}
 DEGRADED = (*CANDIDATES, "rooms_scan")  # Rows of the degraded-val table (val_degraded.json)
 FIGURE_NAMES = ("study_a_test", "study_a_differences", "study_a_examples",
-                "val_degraded_examples")  # + val_curves
+                "val_degraded_examples", "study_a_speed")  # + val_curves
 
 # What a pending marker names when an input is missing
 NO_TEST = "test (study\\_a\\_rooms.py)"
@@ -95,6 +99,7 @@ NO_OVERLAP = "layout overlap (cubicasa\\_overlap.py)"
 NO_FINALIST = "finalist (study\\_a\\_finalist.py)"
 NO_GPU = "Raster2Seq reproduction on a GPU (raster2seq.py)"
 NO_SPEED = "speed of both methods on one GPU (speed.py)"
+NO_LENGTHS = "Raster2Seq times and test predictions of equal length"
 
 
 def read(path):
@@ -184,7 +189,7 @@ def ablation_sentence(val):
     reference = mean(base.values(), "val", PRIMARY)
     changes = [f"{signed(mean(val[e].values(), 'val', PRIMARY) - reference)} points {CHANGES[e]}"
                for e in found]
-    return (f"Relative to {LABELS[REFERENCE]} at batch 16, mean val Room F1 changes by "
+    return (f"Relative to {LABELS[REFERENCE]} at batch 16, mean validation Room F1 changes by "
             f"{listing(changes)}.")
 
 
@@ -251,6 +256,12 @@ def decode_gain(rows):
             else pending("decode logs"))
 
 
+def short_cpu(name):
+    """'Intel(R) Xeon(R) CPU @ 2.20GHz' -> 'Intel Xeon at 2.20 GHz'."""
+    name = re.sub(r"\((R|TM)\)|\bCPU\b", "", name).replace("@", "at")
+    return " ".join(re.sub(r"(\d)GHz", r"\1 GHz", name).split())
+
+
 def speed_summary(speed):
     """Same-GPU timings (speed.json): PlanFormer as the mean of its seeds, highest throughputs."""
     runs = list(speed["planformer"]["runs"].values())
@@ -302,7 +313,7 @@ def layout_groups(pairs):
 
 
 def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, self_scores=None,
-            speed=None):
+            speed=None, lengths=None):
     """Macro name (letters only, prefixed res in TeX) -> TeX value or pending marker."""
     m = {}
 
@@ -490,7 +501,7 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, self_scor
     sp = speed_summary(speed) if speed else None
     no_speed = pending(NO_SPEED)
     m["SpeedGpu"] = sp["gpu"] if sp else no_speed
-    m["SpeedCpu"] = tex(sp["cpu"] or "unknown CPU") if sp else no_speed
+    m["SpeedCpu"] = tex(short_cpu(sp["cpu"] or "unknown CPU")) if sp else no_speed
     m["SpeedCpus"] = str(sp["cpus"]) if sp else no_speed
     m["SpeedImages"] = str(sp["images"]) if sp else no_speed
     m["SpeedWarmup"] = str(sp["warmup"]) if sp else no_speed
@@ -516,6 +527,14 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, self_scor
         else no_speed
     m["RsMeasureTime"] = (f"{sp['rs_measure_time']:.0f}" if sp and sp["rs_measure_time"]
                           else no_speed)
+
+    # Raster2Seq's time per image against its output length (the protocol times test image 0)
+    no_fit = pending(NO_LENGTHS)
+    m["RsLengthR"] = precise(lengths["r"]) if lengths else no_fit
+    m["RsMsPerItem"] = score(lengths["ms_per_item"]) if lengths else no_fit
+    m["RsProtocolLength"] = str(lengths["protocol"]) if lengths else no_fit
+    m["RsMedianLength"] = f"{lengths['median']:.0f}" if lengths else no_fit
+    m["RsProtocolShare"] = f"{100 * lengths['share_shorter']:.0f}" if lengths else no_fit
     return m
 
 
@@ -759,11 +778,13 @@ if __name__ == "__main__":
 
     # Macros and tables
     GENERATED.mkdir(exist_ok=True)
+    lengths = length_fit(read(R2S_SPEED_FILE), read(R2S_PREDICTIONS))
     macros = numbers(compare, overlap, finalist, repro, r2s_gpu, val, released,
-                     read(SELF_SCORE_FILE), speed)
+                     read(SELF_SCORE_FILE), speed, lengths)
     write("numbers", [f"\\newcommand\\res{k}{{{v}}}" for k, v in macros.items()],
           ["rooms_compare.json", "cubicasa_overlap.json", "study_a_finalist.json",
-           "reproduction.json", "evaluator_ceiling.json", "speed.json", "run folders"])
+           "reproduction.json", "evaluator_ceiling.json", "speed.json",
+           "speed_raster2seq.json", "Raster2Seq predictions.json", "run folders"])
     write("tab_main", main_table(compare, repro, released),
           ["rooms_compare.json", "reproduction.json", "test.json"])
     write("tab_published", published_table(compare, repro),

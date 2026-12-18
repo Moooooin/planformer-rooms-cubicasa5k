@@ -231,13 +231,42 @@ def plot_degraded(images, out):
     style.save(fig, out / "val_degraded_examples")
 
 
+def plot_speed(speed, raw, predictions, out):
+    """Raster2Seq's batch-1 ms per test image against its output length; PlanFormer's mean."""
+    from matplotlib.ticker import NullFormatter, StrMethodFormatter
+
+    from research.benchmarks.speed import length_fit, r2s_lengths
+
+    lengths, ms = r2s_lengths(raw, predictions)
+    fit = length_fit(raw, predictions)
+    runs = list(speed["planformer"]["runs"].values())
+    mean_ms, p95_ms = (np.mean([run["batch1_views"][key] for run in runs])
+                       for key in ("mean_ms", "p95_ms"))
+    fig, ax = plt.subplots(figsize=(6.4, 5.2))  # One paper column
+    ax.scatter(lengths, ms, s=14, color=style.GREY, linewidths=0, label="Raster2Seq, per image")
+    x = np.linspace(0, lengths.max(), 200)  # Dense: a straight line bends on the log axis
+    ax.plot(x, fit["intercept_ms"] + fit["ms_per_item"] * x, color=style.DARK, linestyle="--",
+            label=f"Raster2Seq, linear fit: {fit['ms_per_item']:.1f} ms each, r = {fit['r']:.2f}")
+    ax.axhline(mean_ms, color=style.HIGHLIGHT, linewidth=3.2,
+               label=f"PlanFormer, 8 views: mean {mean_ms:.0f} ms, p95 {p95_ms:.0f} ms")
+    ax.set_yscale("log")
+    ax.yaxis.set_major_formatter(StrMethodFormatter("{x:.0f}"))
+    ax.yaxis.set_minor_formatter(NullFormatter())
+    ax.set(xlabel="corners and polygons predicted by Raster2Seq",
+           ylabel="ms per image at batch 1", xlim=(0, lengths.max() * 1.03))
+    style.legend_below(ax, ncol=1)
+    ax.set_title(f"{speed['images']} test images, end to end", loc="left")
+    style.save(fig, out / "study_a_speed")
+
+
 def main():
-    """Learning curves of run folders; Study A figures when --compare is given."""
+    """Learning curves of run folders; Study A figures when --compare or --speed is given."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", nargs="*", type=Path, help="Room run folders with metrics.jsonl")
     parser.add_argument("--compare", type=Path, help="study_a_rooms.py output (rooms_compare)")
     parser.add_argument("--out", type=Path, default=Path("data/figures/rooms"))
     parser.add_argument("--degraded", action="store_true", help="val images at each degradation")
+    parser.add_argument("--speed", type=Path, help="speed.py output (speed.json)")
     args = parser.parse_args()
     style.apply()
     if args.degraded:
@@ -258,6 +287,11 @@ def main():
         plot_leaderboard(result, args.out)
         if all((Path(run) / "predictions_test.json").is_file() for run in result["run_dirs"]):
             examples(result, args.out)
+    if args.speed:
+        from research.benchmarks.speed import R2S_PREDICTIONS, raw_file
+
+        plot_speed(json.loads(args.speed.read_text()), json.loads(raw_file(args.speed).read_text()),
+                   json.loads(R2S_PREDICTIONS.read_text()), args.out)
     print(f"figures -> {args.out}")
 
 

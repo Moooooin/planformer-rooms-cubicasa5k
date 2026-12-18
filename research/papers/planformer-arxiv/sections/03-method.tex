@@ -3,65 +3,67 @@
 \section{Method}\label{sec:method}
 
 PlanFormer is the perception model of a larger system that reads construction drawings. This
-paper covers only its room stage, which is dense prediction followed by a deterministic polygon
-decode. No autoregressive or query decoder is involved: the network outputs pixel maps, and
-fixed image operations with eleven settings turn them into polygons. (PlanFormer's query decoder
-serves lines and annotations and is not part of this paper.)
+paper covers only its room stage, dense prediction followed by a deterministic polygon decode.
+The network outputs pixel maps, and fixed image operations with eleven settings turn them into
+polygons, with no autoregressive or query decoder involved. (PlanFormer's query decoder handles
+lines and annotations and is not part of this paper.)
 
 \subsection{Input and network}\label{sec:network}
 
-The input is the $256\times256$ RGB image of the official preprocessing
-(\cref{sec:protocol}), the same image Raster2Seq receives. The network upsamples it bilinearly
-to $512\times512$, so that walls one or two pixels wide survive the stride-4 stem of the
-encoder, and it predicts every map back at $256\times256$, the frame in which the evaluator
-scores. Inputs are normalised with the ImageNet mean and standard deviation.
+The input is the $256\times256$ RGB image of the official preprocessing (\cref{sec:protocol}),
+the same image Raster2Seq receives. The network upsamples it bilinearly to $512\times512$, so
+that walls one or two pixels wide survive the stride-4 stem of the encoder. Every map is
+predicted back at $256\times256$, the frame in which the evaluator scores. Inputs are
+normalized with the ImageNet mean and standard deviation.
 
 \paragraph{Encoders.}
 The default encoder is ConvNeXt-T~\cite{liu2022convnext} with the ImageNet-1k weights of
-torchvision. All four stages are used, giving maps at strides 4, 8, 16 and 32 of the
-$512\times512$ input with 96, 192, 384 and 768 channels. Two encoders share this four-stage
-pyramid: ConvNeXt-S with the ImageNet-1k weights of torchvision, and ConvNeXt-T with the DINOv3
-weights~\cite{simeoni2025dinov3}, distilled from the DINOv3 ViT-7B on LVD-1689M and loaded from
-the Hugging Face Hub at a pinned revision. The other alternatives are DINOv3 ViT-S/16 and
-ViT-B/16, loaded the same way (the weights pre-trained on LVD-1689M). The normalised outputs of blocks 3, 6, 9 and 12 (all
-at stride 16, $C$ channels) form a simple pyramid in the style of ViTDet~\cite{li2022vitdet}:
-block 3 is upsampled to stride 4 by two $2\times2$ transposed convolutions with GroupNorm and
-GELU between them ($C/4$ channels), block 6 to stride 8 by one transposed convolution ($C/2$),
-block 9 stays at stride 16, and block 12 is max-pooled to stride 32.
+torchvision. Its four stages give maps at strides 4, 8, 16 and 32 of the $512\times512$ input,
+with 96, 192, 384 and 768 channels. Two more encoders share this four-stage pyramid, ConvNeXt-S
+with the ImageNet-1k weights of torchvision and ConvNeXt-T with the DINOv3
+weights~\cite{simeoni2025dinov3} (distilled from the DINOv3 ViT-7B on LVD-1689M and loaded from
+the Hugging Face Hub at a pinned revision). The remaining two are DINOv3 ViT-S/16 and ViT-B/16,
+loaded the same way (weights pre-trained on LVD-1689M). Their normalized outputs of blocks 3, 6,
+9 and 12 (all at stride 16, $C$ channels) form a simple pyramid in the style of
+ViTDet~\cite{li2022vitdet}. Block 3 is upsampled to stride 4 by two $2\times2$ transposed
+convolutions with GroupNorm and GELU between them ($C/4$ channels), block 6 to stride 8 by one
+transposed convolution ($C/2$), block 9 stays at stride 16, and block 12 is max-pooled to
+stride 32.
 
 \paragraph{Decoder and head.}
 A stride-2 RGB stem (a $3\times3$ convolution to 32 channels, GroupNorm, GELU and a residual
 block) provides a lateral at the output resolution. The decoder is a
-UNet~\cite{ronneberger2015unet}. A $1\times1$ convolution with GroupNorm and GELU reduces the stride-32
-map to 256 channels. Four blocks then each upsample bilinearly to the next skip (encoder
-strides 16, 8 and 4, then the stem), concatenate it, and apply a $3\times3$ convolution with
-GroupNorm and GELU followed by a residual block, with 192, 128, 64 and 48 output channels. Every
-residual block is two $3\times3$ convolutions with GroupNorm whose last scale starts at zero,
-so the block starts as the identity. A head ($3\times3$ convolution, GroupNorm, GELU,
-$1\times1$ convolution) gives 16 logit maps at stride 2 of the $512\times512$ input, that is at
-$256\times256$:
+UNet~\cite{ronneberger2015unet}. A $1\times1$ convolution with GroupNorm and GELU first reduces
+the stride-32 map to 256 channels. Then four blocks each upsample bilinearly to the next skip
+(encoder strides 16, 8 and 4, then the stem), concatenate it and apply a $3\times3$ convolution
+with GroupNorm and GELU followed by a residual block, with 192, 128, 64 and 48 output channels.
+Every residual block is two $3\times3$ convolutions with GroupNorm whose last scale starts at
+zero, so the block starts as the identity. A head ($3\times3$ convolution, GroupNorm, GELU,
+$1\times1$ convolution) gives 16 logit maps at stride 2 of the $512\times512$ input, which is
+$256\times256$ again:
 \begin{itemize}
   \setlength\itemsep{0.1em}
-  \item 10 semantic logits: background and the nine room categories of the protocol (Outdoor,
-    Kitchen, Living Room, Bed Room, Bath, Entry, Storage, Garage, Undefined), with a softmax;
-  \item a boundary map, a window map and a door map, each with a sigmoid;
-  \item a corner heatmap with a sigmoid;
-  \item two offset maps ($d_x$, $d_y$) with a sigmoid, the position of a corner inside its pixel.
+  \item 10 semantic logits for background and the nine room categories of the protocol
+    (Outdoor, Kitchen, Living Room, Bed Room, Bath, Entry, Storage, Garage, Undefined), with a
+    softmax
+  \item a boundary map, a window map and a door map, each with a sigmoid
+  \item a corner heatmap with a sigmoid
+  \item two offset maps ($d_x$, $d_y$) with a sigmoid, the position of a corner inside its pixel
 \end{itemize}
-The biases of the boundary, opening and corner logits are initialised so that these maps start
+The biases of the boundary, opening and corner logits are initialized so that these maps start
 at probabilities of 0.1, 0.02 and 0.01.
 
 \subsection{Targets}\label{sec:targets}
 
-Targets are rasterised from the ground-truth polygons at $256\times256$, after truncating every
-vertex to an integer pixel as the evaluator does with the ground truth. Rooms are filled into
-the semantic map largest first, so that a room inside another stays visible, with its category
-as the class. Room edges are drawn three pixels wide into the boundary map. Two-point door and
-window segments are drawn as three-pixel strokes into their masks, and longer outlines are
-filled. Every room vertex marks its pixel in the corner map, and its position inside the pixel
-is the offset target. Because every vertex is an integer after truncation, this target is the
-pixel centre for all vertices. The offset maps therefore carry no information in this setting,
-although the decode reads them.
+Targets are rasterized from the ground-truth polygons at $256\times256$, after every vertex is
+truncated to an integer pixel (as the evaluator does with the ground truth). Rooms are filled
+into the semantic map largest first, with their category as the class, so a room inside another
+stays visible. Room edges are drawn three pixels wide into the boundary map. Two-point door and
+window segments become three-pixel strokes in their masks, and longer outlines are filled. Every
+room vertex marks its pixel in the corner map, and its position inside the pixel is the offset
+target. But after truncation every vertex is an integer, so this target is the pixel center for
+all vertices. The offset maps therefore carry no information in this setting, although the
+decode reads them.
 
 \subsection{Losses}\label{sec:losses}
 
@@ -71,9 +73,9 @@ The loss is the unweighted sum of five terms (all weights are 1):
     + \mathcal{L}_{\text{corner}} + \mathcal{L}_{\text{off}} .
 \end{equation}
 $\mathcal{L}_{\text{sem}}$ is the cross-entropy over the ten semantic classes plus one minus
-the mean soft Dice score~\cite{milletari2016vnet} of all classes, background included. Dice is
-computed over the whole batch with a smoothing of 1, since thin structures are often absent from
-single images. $\mathcal{L}_{\text{bnd}}$ is binary cross-entropy plus one minus Dice on the
+the mean soft Dice score~\cite{milletari2016vnet} of all classes, background included. Thin
+structures are often absent from single images, so Dice is computed over the whole batch with a
+smoothing of 1. $\mathcal{L}_{\text{bnd}}$ is binary cross-entropy plus one minus Dice on the
 boundary map, and $\mathcal{L}_{\text{open}}$ the mean of the same on the window and door maps.
 $\mathcal{L}_{\text{corner}}$ is the penalty-reduced focal loss of CornerNet and
 CenterNet~\cite{law2018cornernet,zhou2019objects}. With $p$ the predicted corner probability,
@@ -93,46 +95,45 @@ losses are computed in float32.
 
 All parts train end to end with AdamW~\cite{loshchilov2019adamw} ($\beta_1=0.9$,
 $\beta_2=0.999$) and a weight decay of 0.05 on weight matrices and kernels (not on biases,
-normalisation parameters, embeddings and tokens). The stem, decoder and head use a learning
-rate of $2\times10^{-4}$, the pretrained encoder weights half of it (the new pyramid layers of
-the DINOv3 encoder train at the full rate). For DINOv3, block $b$ of 12
-additionally scales its rate by $0.75^{11-b}$ (the final norm counts as block 11, the
-embeddings as block $-1$), the usual layer-wise decay for ViT fine-tuning~\cite{bao2022beit}.
-The rate warms up linearly over 500 steps and then follows a cosine to zero. Training runs 40
-epochs at batch 16, each epoch a seeded permutation of whole batches, with gradient clipping at
-norm 1.0. On CUDA GPUs the forward pass runs under bfloat16 autocast where supported (float16
-with loss scaling otherwise), and steps with a non-finite loss are skipped.
+normalization parameters, embeddings and tokens). The stem, decoder and head use a learning
+rate of $2\times10^{-4}$ and the pretrained encoder weights half of it, while the new pyramid
+layers of the DINOv3 ViTs train at the full rate. In the DINOv3 ViTs, block $b$ of 12 also
+scales its rate by $0.75^{11-b}$ (the final norm counts as block 11, the embeddings as block
+$-1$), the usual layer-wise decay for ViT fine-tuning~\cite{bao2022beit}. The rate warms up
+linearly over 500 steps and then follows a cosine to zero. Training runs 40 epochs at batch 16,
+each epoch a seeded permutation of whole batches, with gradient clipping at norm 1.0. On CUDA
+GPUs the forward pass runs under bfloat16 autocast where supported (float16 with loss scaling
+otherwise), and steps with a non-finite loss are skipped.
 
-Each training image is transformed by one of the eight flips and quarter turns, applied to the
-image and its polygons, and then by a mild photometric change of saturation, contrast,
+Each training image goes through one of the eight flips and quarter turns, applied to the image
+and its polygons, and then through a mild photometric change of saturation, contrast,
 brightness and gamma (each by at most 10\,\%). The augmentation is drawn from the seed, epoch
-and image index, so a resumed run sees the same batches. An exponential moving average (EMA)
-of all weights and buffers follows the training with decay $\min(0.999, (1+n)/(10+n))$ at update
-$n$. After every epoch the EMA weights are scored on the validation split with a stand-in for the
-official scorer (the same matching rules: room IoU above 0.5, corners and both opening end
-points within 10\,px), using the default decode and one view. The epoch with the highest mean
-of the stand-in Room, Room semantic, Corner and window and door F1 is kept.
+and image index, so a resumed run sees the same batches. An exponential moving average (EMA) of
+all weights and buffers follows the training with decay $\min(0.999, (1+n)/(10+n))$ at update
+$n$. After every epoch, the EMA weights are scored on the validation split with a stand-in for
+the official scorer (with the same matching rules, room IoU above 0.5 and corners and both
+opening end points within 10\,px), using the default decode and one view. The epoch with the
+highest mean of the stand-in Room, Room semantic, Corner, and window and door F1 is kept.
 
 \subsection{Inference with dihedral averaging}\label{sec:tta}
 
-At test time the network sees all eight dihedral transforms $T_k$ of the input. The
+At test time, the network sees all eight dihedral transforms $T_k$ of the input. The
 probabilities (softmax for the semantic classes, sigmoid for the other maps) are mapped back and
 averaged,
 \begin{equation}
   \bar{P} = \frac{1}{8}\sum_{k=1}^{8} T_k^{-1}\bigl(\sigma(f(T_k x))\bigr),
 \end{equation}
-where $T_k^{-1}$ also corrects the offsets: a flip turns an offset $o$ into $1-o$ along its
+where $T_k^{-1}$ also corrects the offsets. A flip turns an offset $o$ into $1-o$ along its
 axis, and a transpose swaps $d_x$ and $d_y$. The semantic class of a pixel is the arg max of
 $\bar{P}$, and all maps are stored with 8 bits.
 
 \subsection{Polygon decode}\label{sec:decode}
 
-The decode runs on the CPU with NumPy, OpenCV and SciPy. Its settings are listed in
-\cref{tab:decode}.
+The decode runs on the CPU with NumPy, OpenCV and SciPy, with the settings of \cref{tab:decode}.
 \begin{enumerate}
   \setlength\itemsep{0.1em}
   \item \textbf{Interior.} Room pixels are pixels whose class is a room category. The interior
-    is the room pixels whose boundary probability is below \texttt{boundary\_t}.
+    is the set of room pixels whose boundary probability is below \texttt{boundary\_t}.
   \item \textbf{Components.} Each 4-connected component of the interior is a room candidate.
     With \texttt{watershed} above 0, a component is split by a watershed on its distance
     transform (the image foresting transform~\cite{falcao2004ift}), seeded where the interior is
@@ -143,34 +144,33 @@ The decode runs on the CPU with NumPy, OpenCV and SciPy. Its settings are listed
   \item \textbf{Polygon.} The outer contour of each component is simplified with
     Douglas-Peucker~\cite{douglas1973} at tolerance \texttt{eps}. Vertices snap to the nearest
     corner peak within \texttt{snap\_px}, where the peaks are the $3\times3$ maxima of the
-    corner map above \texttt{peak\_t}, shifted by their offsets. Vertices that turn by less
+    corner map above \texttt{peak\_t}, shifted by their offsets. Then vertices that turn by less
     than \texttt{collinear\_deg} are removed, edges within \texttt{manhattan\_deg} of an axis
-    are made axis-parallel, collinear vertices are removed again, and the ring is rounded to
+    are made axis-parallel, collinear vertices are removed again and the ring is rounded to
     integer pixels. Rings with fewer than three vertices or an area below \texttt{min\_area}
     ($100$\,px$^2$, the minimum of the evaluator) are dropped.
   \item \textbf{Openings.} Each 8-connected component of a window or door mask above
-    \texttt{opening\_t} with at least \texttt{opening\_min\_px} pixels becomes the long axis of
-    its minimum-area rectangle, shortened by the rectangle's short side (the stroke caps), as a
-    two-point segment with its class.
+    \texttt{opening\_t} with at least \texttt{opening\_min\_px} pixels becomes a two-point
+    segment with its class. The segment is the long axis of the component's minimum-area
+    rectangle, shortened by the rectangle's short side (the stroke caps).
 \end{enumerate}
-Since the protocol scores without an overlap filter, neighbouring rooms may share their edge
-pixels.
+The protocol scores without an overlap filter, so neighboring rooms may share their edge pixels.
 
 \begin{table}[t]
   \centering\footnotesize
   \setlength\tabcolsep{3pt}
   \gentable{tab_decode}{decode settings (make\_tables.py)}
-  \caption{Decode settings: the defaults, the validation grid of the coordinate search and the
-    tuned values of the finalist's seeds. \texttt{min\_area} is the protocol's minimum room area
-    and is not tuned.}
+  \caption{Decode settings with their defaults, the validation grid of the coordinate search and
+    the tuned values of the finalist's seeds. \texttt{min\_area} is the protocol's minimum room
+    area and is not tuned.}
   \label{tab:decode}
 \end{table}
 
 \subsection{Decode tuning on validation}\label{sec:tuning}
 
-The ten tunable settings are chosen per run by a coordinate search on the validation split. The
+A coordinate search on the validation split chooses the ten tunable settings per run. Its
 objective is the mean of the five official F1 scores (\cref{sec:protocol}), computed with the
 official scorer on the eight-view maps of the selected weights. The search starts at the
 defaults and, in two passes, tries every grid value of one setting at a time and keeps it when
-the objective improves. The tuned settings are stored with the run and are never changed on the
+the objective improves. The tuned settings are stored with the run and never changed on the
 test split.
