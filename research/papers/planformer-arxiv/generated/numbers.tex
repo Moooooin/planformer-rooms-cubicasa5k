@@ -53,12 +53,16 @@
 \newcommand\resAblationSentence{Relative to ConvNeXt-T at batch 16, mean validation Room F1 changes by $-1.28$ points with the DINOv3 ViT-S/16 encoder, $-0.34$ points with the DINOv3 ViT-B/16 encoder, $+0.38$ points with the DINOv3 weights of ConvNeXt-T, $-0.04$ points with ConvNeXt-S, $-18.00$ points without the boundary map, $-0.37$ points with the 512 px rendering as input, $+0.02$ points at batch 8 and $-0.12$ points with print and scan effects in training.}
 \newcommand\resCandidates{5}
 \newcommand\resDegradeLevels{light: line tone 0.1, paper tone 0.95, resolution factor 0.85, blur $\sigma$ (px) 0.4, noise $\sigma$ 0.01, JPEG quality 85; medium: line tone 0.25, paper tone 0.9, resolution factor 0.7, blur $\sigma$ (px) 0.7, noise $\sigma$ 0.02, JPEG quality 60; strong: line tone 0.35, paper tone 0.85, resolution factor 0.6, blur $\sigma$ (px) 0.9, noise $\sigma$ 0.03, JPEG quality 40}
-\newcommand\resDegLight{\pending{degraded val (--degraded)}}
-\newcommand\resDegMedium{\pending{degraded val (--degraded)}}
-\newcommand\resDegStrong{\pending{degraded val (--degraded)}}
+\newcommand\resDegLight{$-1.11$}
+\newcommand\resDegMedium{$-12.72$}
+\newcommand\resDegStrong{$-34.93$}
 \newcommand\resScanDegLight{$-0.27$}
 \newcommand\resScanDegMedium{$-0.85$}
 \newcommand\resScanDegStrong{$-1.50$}
+\newcommand\resDegLeastLabel{DINOv3 ViT-S/16}
+\newcommand\resDegLeastStrong{$-9.53$}
+\newcommand\resDegMostLabel{ConvNeXt-T}
+\newcommand\resDegMostStrong{$-40.70$}
 \newcommand\resPfRoom{92.69}
 \newcommand\resPfRoomLow{91.83}
 \newcommand\resPfRoomHigh{93.50}
@@ -126,22 +130,22 @@
 \newcommand\resNoTtaDelta{$-0.94$}
 \newcommand\resDefaultDecode{91.91}
 \newcommand\resDefaultDecodeDelta{$-0.78$}
-\newcommand\resEnsembleAvailable{0}
-\newcommand\resEnsRoom{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsRoomDelta{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsCorner{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsCornerDelta{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsAngle{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsAngleDelta{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsSem{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsSemDelta{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsWd{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsWdDelta{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsDiff{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsDiffLow{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsDiffHigh{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsParams{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
-\newcommand\resEnsPredictOneTta{\pending{ensemble (planformer\_rooms\_ensemble.py)}}
+\newcommand\resEnsembleAvailable{1}
+\newcommand\resEnsRoom{92.84}
+\newcommand\resEnsRoomDelta{$+0.15$}
+\newcommand\resEnsCorner{72.46}
+\newcommand\resEnsCornerDelta{$+0.25$}
+\newcommand\resEnsAngle{55.04}
+\newcommand\resEnsAngleDelta{$+0.19$}
+\newcommand\resEnsSem{82.21}
+\newcommand\resEnsSemDelta{$+0.63$}
+\newcommand\resEnsWd{87.92}
+\newcommand\resEnsWdDelta{$+0.30$}
+\newcommand\resEnsDiff{$+4.35$}
+\newcommand\resEnsDiffLow{$+3.38$}
+\newcommand\resEnsDiffHigh{$+5.35$}
+\newcommand\resEnsParams{92.6}
+\newcommand\resEnsGflopsTta{1900.2}
 \newcommand\resParams{30.9}
 \newcommand\resGflops{79.2}
 \newcommand\resGflopsTta{633.4}

@@ -398,12 +398,24 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, self_scor
     # Print and scan effects on val (val_degraded.json): Room F1 drop of the finalist's seeds and
     # of the scan-trained variant at each ROOM_DEGRADE level
     for prefix, rows in (("Deg", own), ("ScanDeg", val.get("rooms_scan", {}))):
-        done = [r["degraded"] for r in rows.values() if r.get("degraded")]
         for level in ROOM_DEGRADE:
-            drop = (float(np.mean([d["levels"][level][PRIMARY] - d["clean"][PRIMARY]
-                                   for d in done])) if done else None)
+            drop = degraded_drop(rows, level)
             m[f"{prefix}{level.title()}"] = (signed(drop) if drop is not None
                                              else pending("degraded val (--degraded)"))
+
+    # Candidates losing the least and the most at the strongest level (all seeds degraded)
+    strongest = tuple(ROOM_DEGRADE)[-1]
+    drops = {e: degraded_drop(val.get(e, {}), strongest) for e in CANDIDATES
+             if len(val.get(e, {})) == len(RUN_SEEDS)
+             and all(r.get("degraded") for r in val[e].values())}
+    complete = len(drops) == len(CANDIDATES)
+    least = max(drops, key=drops.get) if complete else None  # Drops are negative
+    most = min(drops, key=drops.get) if complete else None
+    no_deg = pending("degraded val of every candidate seed")
+    m["DegLeastLabel"] = LABELS[least] if complete else no_deg
+    m["DegLeastStrong"] = signed(drops[least]) if complete else no_deg
+    m["DegMostLabel"] = LABELS[most] if complete else no_deg
+    m["DegMostStrong"] = signed(drops[most]) if complete else no_deg
 
     # Test: the finalist's seeds against the reproduced Raster2Seq, paired by building cluster
     for k, s in STEMS.items():
@@ -488,8 +500,7 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, self_scor
     m["EnsDiffLow"] = signed(ens_room["difference_ci95"][0]) if ens else no_ens
     m["EnsDiffHigh"] = signed(ens_room["difference_ci95"][1]) if ens else no_ens
     m["EnsParams"] = score(ens["efficiency"]["parameters"] / 1e6) if ens else no_ens
-    m["EnsPredictOneTta"] = (f"{1000 * ens['efficiency']['predict_s_per_image_b1_tta']:.1f}"
-                             if ens else no_ens)
+    m["EnsGflopsTta"] = score(8 * ens["efficiency"]["gflops_per_view"]) if ens else no_ens
 
     # Efficiency on the test GPU (mean over the tested seeds)
     cost = compare["efficiency"] if compare else []
@@ -700,6 +711,13 @@ def val_table(val, finalist):
         lines.append(f"{label} & {seed_count} & " + " & ".join(cells)
                      + f" & {score(five)} & {decode_gain(rows)} & {hours_by_gpu(rows)} \\\\")
     return lines + ["\\bottomrule", "\\end{tabular}"]
+
+
+def degraded_drop(rows, level):
+    """Mean val Room F1 change of the runs' degraded copies at level (None while none is done)."""
+    done = [r["degraded"] for r in rows.values() if r.get("degraded")]
+    return (float(np.mean([d["levels"][level][PRIMARY] - d["clean"][PRIMARY] for d in done]))
+            if done else None)
 
 
 def degraded_table(val, finalist):

@@ -29,6 +29,7 @@ from trajanos.core.telemetry import utc_now
 from trajanos.models.planformer import engine, rooms
 from trajanos.models.planformer.config import (
     EXPERIMENT,
+    ROOM_BACKBONE,
     ROOM_DECODE,
     ROOM_LAMBDA_BOUNDARY,
     ROOM_TTA,
@@ -99,8 +100,7 @@ def test_once(models, out_dir, result, pool):
     marker = out_dir / "test-started.json"
     if marker.exists():
         raise InvalidInput(f"{out_dir} was scored on test already ({marker})")
-    images, records, test_hash = split_data("test")
-    test_hash = content_hash([test_hash, hash_bytes(images.filename)])
+    images, records, test_hash = test_split()
     with marker.open("xb") as file:
         file.write(orjson.dumps({"members": result["members"], "started_at": utc_now()}))
     maps = rooms.predict(models, images, ROOM_TTA)
@@ -108,17 +108,55 @@ def test_once(models, out_dir, result, pool):
     predictions = with_ids(rooms.decode_all(maps, result["decode"], pool), records)
     decode_s = (time.perf_counter() - tick) / len(records)
     (out_dir / "predictions_test.json").write_bytes(orjson.dumps(predictions))
+    cost = efficiency(models, images) | {"decode_s_per_image": decode_s,
+                                         "decode_workers": ROOM_WORKERS}
+    write_test(out_dir, result, predictions, records, test_hash, cost)
+
+
+def score_saved(out_dir):
+    """Score the test predictions test_once wrote before its scoring stopped; predict nothing."""
+    # The marker precedes the predictions, so the test split was predicted once; only the
+    # deterministic scoring is resumed. Parameters and FLOPs depend on the architecture alone
+    # (counted on untrained copies, no weights); the session's times were never measured
+    marker, saved = out_dir / "test-started.json", out_dir / "predictions_test.json"
+    if (out_dir / "test.json").exists() or not (marker.is_file() and saved.is_file()):
+        raise InvalidInput(f"{out_dir}: no stopped test to score ({marker.name} and {saved.name} "
+                           "without test.json)")
+    result = orjson.loads((out_dir / "result.json").read_bytes())
+    started = orjson.loads(marker.read_bytes())
+    finalist = orjson.loads(FINALIST.read_bytes()) if FINALIST.is_file() else {}
+    if started["members"] != result["members"] or any(
+            finalist.get("runs", {}).get(m["run"]) != m["sha256"] for m in result["members"]):
+        raise InvalidInput(f"{marker}: members differ from {out_dir / 'result.json'} or from the "
+                           f"finalist's seeds ({FINALIST})")
+    images, records, test_hash = test_split()
+    predictions = orjson.loads(saved.read_bytes())
+    if [p["image_id"] for p in predictions] != [r["image_id"] for r in records]:
+        raise InvalidInput(f"{saved}: not one prediction per test image in split order")
+    copies = [rooms.RoomNet(ROOM_BACKBONE, pretrained=False) for _ in result["members"]]
+    resumed = {"predicted_at": started["started_at"], "predictions": hash_bytes(saved),
+               "scored_at": utc_now()}
+    write_test(out_dir, result, predictions, records, test_hash,
+               efficiency(copies, images, timed=False), resumed=resumed)
+
+
+def test_split():
+    """Test images, records and the hash of the split with its image file."""
+    images, records, test_hash = split_data("test")
+    return images, records, content_hash([test_hash, hash_bytes(images.filename)])
+
+
+def write_test(out_dir, result, predictions, records, test_hash, cost, **extra):
+    """Official scores with building intervals of the test predictions -> test.json."""
     metrics = official(predictions, records) | released_wd(predictions, records)
     ci95, check = intervals(predictions, records, np.random.default_rng(BOOTSTRAP_SEED))
     if any(abs(check[k] - metrics[k]) > 1e-6 for k in OFFICIAL):
         raise InvalidInput(f"per-image scores do not reproduce the split scores: {check}")
-    cost = efficiency(models, images) | {"decode_s_per_image": decode_s,
-                                         "decode_workers": ROOM_WORKERS}
     engine.write_json(out_dir / "test.json", {
         "experiment": EXPERIMENT, "members": result["members"], "images": len(records),
         "test_hash": test_hash, "metrics": metrics, "ci95": ci95, "bootstrap": BOOTSTRAP,
         "tta": ROOM_TTA, "decode": result["decode"], "efficiency": cost,
-        "finalist": str(FINALIST.name), "tested_at": utc_now(),
+        "finalist": str(FINALIST.name), "tested_at": utc_now(), **extra,
     })
     print(f"Test ensemble of {EXPERIMENT} ({len(records)} images): "
           + "  ".join(f"{k} {metrics[k]:.1f} [{ci95[k][0]:.1f}, {ci95[k][1]:.1f}]"
@@ -132,7 +170,12 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="ensemble folder")
     parser.add_argument("--test", action="store_true", help="score the tuned ensemble on test "
                         "(refused the second time)")
+    parser.add_argument("--score-saved", action="store_true", help="score the test predictions "
+                        "of a test whose scoring stopped (no model, nothing predicted again)")
     args = parser.parse_args()
+    if args.score_saved:
+        score_saved(args.out)
+        return
     args.out.mkdir(parents=True, exist_ok=True)
     models, records = members(args.runs)
     pool = None

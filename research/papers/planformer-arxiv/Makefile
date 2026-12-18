@@ -27,6 +27,9 @@ arxiv: final
 	rm -rf build/arxiv && mkdir -p build/arxiv
 	cp -R main.tex preamble.tex claims.tex sections generated figures build/arxiv/
 	cp build/main.bbl build/arxiv/
+	# arXiv compiles main.tex as it is: switch on the final mode there (no draft note, no pending)
+	perl -pi -e 's/^% (\\def\\PaperFinal\{\})/$$1/' build/arxiv/main.tex
+	grep -q '^\\def\\PaperFinal{}' build/arxiv/main.tex
 	cd build/arxiv && tar -czf ../arxiv.tar.gz .
 	@echo "-> build/arxiv.tar.gz"
 

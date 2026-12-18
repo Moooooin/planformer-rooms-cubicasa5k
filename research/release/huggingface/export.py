@@ -278,8 +278,8 @@ def model_card(run, seeds, compare, overlap, config):
         f"4. {tta_feature}.",
         f"5. **Self-contained inference**: `planformer_rooms.py` needs torch, torchvision, numpy, "
         f"opencv-python, scipy and safetensors (transformers for DINOv3); "
-        f"{num(cost['gflops_per_view'])} GFLOPs per view and {num(seconds, 3)} s per image on a "
-        f"{cost['gpu']}.",
+        f"{num(cost['gflops_per_view'])} GFLOPs per view; on a {cost['gpu']} the network takes "
+        f"{num(seconds, 3)} s per image at batch {cost['batch']}, decoding not included.",
     ])
 
     decode_rows = "\n".join(f"| `{k}` | {v:g} |" for k, v in config["decode"].items())
@@ -465,9 +465,10 @@ def model_card(run, seeds, compare, overlap, config):
         f"{variant_rows}\n\n"
         f"## Efficiency\n\n"
         f"{cost['parameters']} parameters and {num(cost['gflops_per_view'])} GFLOPs per view. "
-        f"On a {cost['gpu']} the network takes {num(cost['predict_s_per_image_tta'], 3)} s per "
-        f"image with TTA and {num(cost['predict_s_per_image_no_tta'], 3)} s with one view; the "
-        f"decode takes {num(cost['decode_s_per_image'], 3)} s per image with "
+        f"On a {cost['gpu']} at batch {cost['batch']}, the network takes "
+        f"{num(cost['predict_s_per_image_tta'], 3)} s per image with TTA and "
+        f"{num(cost['predict_s_per_image_no_tta'], 3)} s with one view; the decode takes "
+        f"{num(cost['decode_s_per_image'], 3)} s per image with "
         f"{cost['decode_workers']} worker processes.")
 
     # Training and its recorded cost
@@ -605,10 +606,12 @@ def requirements_file(config):
 
 def eval_record(run, compare, overlap):
     """eval/metrics.json: test.json, the comparison and the overlap counts, without local paths."""
+    comparison = {k: v for k, v in compare.items() if k not in ("run_dirs", "raster2seq_eval")}
+    if comparison.get("ensemble"):  # Its folder is a local path too
+        comparison["ensemble"] = {k: v for k, v in comparison["ensemble"].items() if k != "folder"}
     return {
         "test": run["test"],
-        "comparison": {k: v for k, v in compare.items()
-                       if k not in ("run_dirs", "raster2seq_eval")},
+        "comparison": comparison,
         "overlap": {"images": overlap["images"], "seen_in_train_or_val": len(overlap["seen"]),
                     "unseen": overlap["unseen"], "test_pairs": len(overlap["test_pairs"]),
                     "leak_f1": overlap["leak_f1"]},

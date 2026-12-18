@@ -15,6 +15,7 @@ import trajanos.config
 import trajanos.models.config
 from research.benchmarks import floorplan_eval
 from trajanos.core.errors import InvalidInput
+from trajanos.core.hashing import hash_bytes
 from trajanos.models import registry
 from trajanos.models.planformer import config, engine, rooms, train
 
@@ -549,5 +550,21 @@ def test_ensemble_and_degraded_val_of_finished_runs(rooms_run, monkeypatch):
     test = orjson.loads((out / "test.json").read_bytes())
     assert test["images"] == 3 and test["decode"] == tuned["decode"]
     assert test["efficiency"]["parameters"] > 0
+    with pytest.raises(InvalidInput, match="scored on test already"):
+        ensemble("--test")
+
+    # Scoring stopped after the saved predictions: resumed from them, nothing predicted again
+    with pytest.raises(InvalidInput, match="no stopped test"):
+        ensemble("--score-saved")
+    (out / "test.json").unlink()
+    monkeypatch.setattr(rooms, "predict", None)  # Any prediction would fail
+    ensemble("--score-saved")
+    resumed = orjson.loads((out / "test.json").read_bytes())
+    assert resumed["metrics"] == test["metrics"] and resumed["ci95"] == test["ci95"]
+    assert resumed["test_hash"] == test["test_hash"] and resumed["decode"] == test["decode"]
+    assert resumed["resumed"]["predictions"] == hash_bytes(out / "predictions_test.json")
+    for key in ("parameters", "gflops_per_view"):
+        assert resumed["efficiency"][key] == pytest.approx(test["efficiency"][key])
+    assert "predict_s_per_image_b1_tta" not in resumed["efficiency"]  # Never timed
     with pytest.raises(InvalidInput, match="scored on test already"):
         ensemble("--test")

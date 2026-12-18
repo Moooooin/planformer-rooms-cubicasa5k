@@ -139,12 +139,12 @@ def intervals(predictions, records, generator):
     return {k: np.percentile(f1[:, m], CI).tolist() for m, k in enumerate(OFFICIAL)}, full
 
 
-def efficiency(model, images):
+def efficiency(model, images, timed=True):
     """Parameters, forward GFLOPs of one view, seconds per image of predict at ROOM_BATCH and 1."""
     # Batch 1 is the setting of Raster2Seq's published sampling time (its Table 14); a list of
-    # models (ensemble) counts all of them
+    # models (ensemble) counts all of them; timed=False: the counts only (they need no weights)
     models = list(model) if isinstance(model, (list, tuple)) else [model]
-    x = torch.zeros(1, 3, *images.shape[1:3], device=DEVICE)
+    x = torch.zeros(1, 3, *images.shape[1:3], device=next(models[0].parameters()).device)
     with torch.no_grad(), FlopCounterMode(display=False) as counter:
         for m in models:
             m.eval()(x)
@@ -152,6 +152,8 @@ def efficiency(model, images):
            "gflops_per_view": counter.get_total_flops() / 1e9, "device": str(DEVICE),
            "gpu": torch.cuda.get_device_name() if DEVICE.type == "cuda" else DEVICE.type,
            "batch": ROOM_BATCH}
+    if not timed:
+        return out
     for name, tta in (("tta", True), ("no_tta", False)):
         for suffix, size in (("", ROOM_BATCH), ("_b1", 1)):
             for i in range(0, ROOM_BATCH, size):  # Warm-up at the timed size (kernels, autotuning)

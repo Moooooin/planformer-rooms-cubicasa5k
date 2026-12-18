@@ -95,7 +95,7 @@ def write_run(root, models, seed, rng, model=None):
             "variants": {v: {k: rng.uniform(40, 95) for k in OFFICIAL}
                          for v in ("no_tta", "default_decode")},
             "efficiency": {"parameters": params, "gflops_per_view": rng.uniform(1, 9),
-                           "device": "cpu", "gpu": "cpu",
+                           "device": "cpu", "gpu": "cpu", "batch": 16,
                            "predict_s_per_image_tta": rng.uniform(0.1, 0.9),
                            "predict_s_per_image_no_tta": rng.uniform(0.01, 0.09),
                            "decode_s_per_image": rng.uniform(0.01, 0.09), "decode_workers": 3},
@@ -154,6 +154,9 @@ def release(tmp_path, monkeypatch):
                      "default_decode": paired_metrics(rng)["room_f1"]},
         "efficiency": [], "images": 7, "clusters": 6, "buildings": 7, "replicates": 10000,
         "wd_centre_lines": True, "raster2seq_eval": str(tmp_path / "r2s"),
+        "ensemble": {"metrics": paired_metrics(rng), "non_inferior": True, "superior": False,
+                     "efficiency": {"parameters": 3}, "decode": {},
+                     "folder": str(tmp_path / "ensemble")},  # A local path: never exported
     }
     overlap = {"leak_f1": 90.0, "candidates": 10, "mask_px": 64, "images": 7,
                "seen": [1003, 1005], "unseen": 5, "test_pairs": [[1001, 1002]], "rows": []}

@@ -105,7 +105,7 @@ Every number in the card comes from `test.json`, `result.json`, `decode.json`,
 
 ```bash
 hf auth login
-hf upload marklpd/planformer-rooms data/release/huggingface/<version> . \
+hf upload <your-hub-account>/planformer-rooms data/release/huggingface/<version> . \
     --private --commit-message "PlanFormer rooms <version>"
 ```
 

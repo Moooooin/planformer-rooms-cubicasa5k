@@ -120,9 +120,12 @@ of the tuned one, it is \res{DefaultDecode} (\res{DefaultDecodeDelta} points). B
 same weights as the primary comparison and are paired against Raster2Seq like it. So they show
 whether the comparison holds with a single view or without the tuned decode.
 
-\paragraph{Seed ensemble.} The first ensemble attempt stopped before test scoring, because the
-configuration check compared seed-specific settings. The ensemble is a descriptive analysis
-under the second protocol amendment.
+\paragraph{Seed ensemble.} The ensemble is a descriptive analysis under the second protocol
+amendment. Its first attempt stopped before test scoring, because the configuration check
+compared seed-specific settings. The second predicted the test split once and stopped while
+computing the building intervals, because that session lacked the building map of the
+preprocessing. The saved predictions were then scored with the same code, without predicting
+again.
 \ifcsname resEnsembleAvailable\endcsname
 \ifnum\resEnsembleAvailable=1\relax
 Averaging the class and map probabilities of the three seeds (eight views each) before one
@@ -130,8 +133,8 @@ decode, tuned on validation for the ensemble, gives a Room F1 of \res{EnsRoom}
 (\res{EnsRoomDelta} points relative to the mean of the seeds) and a difference to Raster2Seq of
 \res{EnsDiff} points (\res{EnsDiffLow} to \res{EnsDiffHigh}). Corner F1 changes by
 \res{EnsCornerDelta} and Angle F1 by \res{EnsAngleDelta} points. The ensemble has
-\res{EnsParams} million parameters, and its networks take \res{EnsPredictOneTta} ms per image at
-batch 1 with eight views, decoding not included.
+\res{EnsParams} million parameters and needs \res{EnsGflopsTta} GFLOPs per image with eight
+views, one network per seed.
 \fi
 \fi
 

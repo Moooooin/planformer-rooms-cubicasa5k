@@ -43,8 +43,11 @@ sensor noise and JPEG compression, with one value per effect and level (\res{Deg
 The geometry is unchanged, so the ground truth stays exact (\cref{fig:degraded}).
 \Cref{tab:degraded} gives the validation Room F1 of every candidate and of the variant trained
 with these effects. For the finalist, Room F1 changes by \res{DegLight}, \res{DegMedium} and
-\res{DegStrong} points at the light, medium and strong level. For the variant trained with the
-effects, it changes by \res{ScanDegLight}, \res{ScanDegMedium} and \res{ScanDegStrong} points.
+\res{DegStrong} points at the light, medium and strong level. Among the candidates,
+\res{DegLeastLabel} loses the least at the strong level (\res{DegLeastStrong} points) and
+\res{DegMostLabel} the most (\res{DegMostStrong} points). For the variant trained with the
+effects, Room F1 changes by \res{ScanDegLight}, \res{ScanDegMedium} and \res{ScanDegStrong}
+points.
 
 \begin{table}[t]
   \centering\footnotesize

@@ -8,6 +8,13 @@ unflagged images may still have similarities the shortlist misses. The audit mea
 annotation similarity. Its effect on training and model performance is unknown. The
 unflagged-subset comparison covers only the two systems whose predictions we scored.
 
+\paragraph{Print and scan effects.} The finalist was selected on clean validation images. On
+the degraded validation copies, its Room F1 changes by \res{DegMedium} points at the medium level
+and \res{DegStrong} points at the strong level, while the variant trained with the effects
+changes by \res{ScanDegStrong} points at the strong level (one seed, validation only). The test
+comparison covers the clean CubiCasa5K renderings only, so it does not show how either method
+handles scanned plans.
+
 \paragraph{Published comparisons.} Beyond Raster2Seq, every comparison uses published numbers.
 They may differ from ours in preprocessing, in the window and door ground truth and in the
 evaluator version, and we did not reproduce them.
