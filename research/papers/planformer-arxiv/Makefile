@@ -30,6 +30,9 @@ arxiv: final
 	# arXiv compiles main.tex as it is: switch on the final mode there (no draft note, no pending)
 	perl -pi -e 's/^% (\\def\\PaperFinal\{\})/$$1/' build/arxiv/main.tex
 	grep -q '^\\def\\PaperFinal{}' build/arxiv/main.tex
+	# arXiv publishes the sources: drop comment lines and the text after every unescaped %
+	find build/arxiv -name '*.tex' -exec perl -ni -e 'next if /^\s*%/; s/(?<!\\)%.*$$/%/; print' {} +
+	! grep -rqE '(^|[^\\])%.' build/arxiv --include='*.tex'
 	cd build/arxiv && tar -czf ../arxiv.tar.gz .
 	@echo "-> build/arxiv.tar.gz"
 

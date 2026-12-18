@@ -55,11 +55,14 @@ Run it with the finalist's experiment (see [Encoders](#encoders)), so trajanos r
 same RoomNet, and pass the seed whose weights are released plus all seed folders:
 
 ```bash
-TRAJANOS_EXPERIMENT=rooms_convnext uv run python -m research.release.huggingface.export \
-    data/models/planformer/rooms_convnext-s42 \
-    --all-seeds data/models/planformer/rooms_convnext-s42 data/models/planformer/rooms_convnext-s43 \
-    data/models/planformer/rooms_convnext-s44 --repo <your-hub-account>/planformer-rooms
+R=data/colab-downloads/runs/planformer_rooms
+TRAJANOS_PRODUCT_MODE=0 TRAJANOS_EXPERIMENT=rooms_dinov3_convnext_t \
+    uv run python -m research.release.huggingface.export $R/rooms_dinov3_convnext_t-s42 \
+    --all-seeds $R/rooms_dinov3_convnext_t-s42 $R/rooms_dinov3_convnext_t-s43 \
+    $R/rooms_dinov3_convnext_t-s44 --repo marklpd/planformer-rooms-cubicasa5k
 ```
+
+This is the Study A release: the finalist's seed 42, the first of the pre-set seeds.
 
 It writes `data/release/huggingface/<version>/` with `model.safetensors`, `config.json`,
 `planformer_rooms.py`, `README.md` (the model card), `LICENSE`, `CITATION.cff`,
@@ -105,9 +108,13 @@ Every number in the card comes from `test.json`, `result.json`, `decode.json`,
 
 ```bash
 hf auth login
-hf upload <your-hub-account>/planformer-rooms data/release/huggingface/<version> . \
-    --private --commit-message "PlanFormer rooms <version>"
+V=rooms_dinov3_convnext_t-s42-20261217T193919
+hf upload marklpd/planformer-rooms-cubicasa5k data/release/huggingface/$V . \
+    --private --commit-message "PlanFormer rooms $V"
 ```
+
+The paper's reproducibility statement links this repository, so make it public before the
+arXiv submission.
 
 `--private` creates the repository as private if it does not exist. Check the page (card,
 model-index, files), then switch the visibility to public in the repository settings.
