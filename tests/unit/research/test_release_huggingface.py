@@ -116,7 +116,7 @@ def release(tmp_path, monkeypatch):
     for name, value in SMOKE.items():
         monkeypatch.setattr(config, name, value)
     data = tmp_path / "cubicasa5k_r2s"
-    fake_dataset(data, {"val": 3})
+    fake_dataset(data, {"val": 3, "test": 7})
     models, study = tmp_path / "models", tmp_path / "study_a"
     study.mkdir()
     paths = {"ROOM_DATASET_DIR": data, "MODEL_DIR": models,
@@ -130,6 +130,9 @@ def release(tmp_path, monkeypatch):
     rng = np.random.default_rng(7)
     runs = [write_run(tmp_path / "runs", models, seed, rng, model if seed == SEEDS[0] else None)
             for seed in SEEDS]
+    test = json.loads((data / "test" / "annotations.json").read_text())["images"]
+    predictions = [{key: r[key] for key in ("image_id", "rooms", "openings")} for r in test]
+    (runs[0][0] / "predictions_test.json").write_text(json.dumps(predictions))  # Test pass
     names = [run_dir.name for run_dir, *_ in runs]
 
     # Study files: the frozen comparison of the three seeds (their test.json values) and overlap
@@ -181,8 +184,8 @@ def test_config_json_rebuilds_the_model_and_loads_the_weights_strictly(release):
     """TU-REL-02 (M2): config.json rebuilds the "none" RoomNet; strict load of the weights."""
     folder = export.export(release.run, repo=REPO, out_dir=release.out)
     assert sorted(f.name for f in folder.iterdir()) == sorted([
-        "CITATION.cff", "LICENSE", "README.md", "config.json", "eval", "model.safetensors",
-        "planformer_rooms.py", "requirements.txt"])
+        "CITATION.cff", "LICENSE", "README.md", "config.json", "eval", "images",
+        "model.safetensors", "planformer_rooms.py", "requirements.txt"])
     cfg = json.loads((folder / "config.json").read_text())
     weights = load_file(folder / "model.safetensors")
     module = export.standalone(folder / "planformer_rooms.py")
@@ -392,3 +395,18 @@ def test_every_pretrained_encoder_exports_exactly_with_its_licence(release, name
         assert "base_model" not in meta and "transformers" not in requirements
         assert f"{type(initial).__name__}.{initial.name}" in licence
         assert "BSD 3-Clause" in licence
+
+
+def test_card_opens_with_the_grid_of_random_test_predictions(release):
+    """TU-REL-07 (M2): The card opens with the grid of test predictions; none, no export."""
+    folder = export.export(release.run, release.seeds, repo=REPO, out_dir=release.out)
+    body = (folder / "README.md").read_text().split("---\n", 2)[2]
+    assert body.lstrip().startswith(f"![PlanFormer rooms grid]({export.GRID})")
+    assert (folder / export.GRID).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    citation = yaml.safe_load((folder / "CITATION.cff").read_text())
+    assert citation["authors"] == [{"family-names": "Leupold", "given-names": "Mark-Daniel"}]
+    assert citation["repository-code"] == export.CODE_URL
+
+    (release.run / "predictions_test.json").unlink()
+    with pytest.raises(InvalidInput, match="test predictions"):
+        export.export(release.run, repo=REPO, out_dir=release.root / "again")

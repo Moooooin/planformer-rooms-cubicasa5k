@@ -23,6 +23,11 @@ PUBLISHED = {"room_f1": 88.7, "corner_f1": 59.4, "angle_f1": 37.4, "room_sem_f1"
 EXAMPLES = 4  # Rows of the example figure
 DEGRADED_EXAMPLES = (3, 120)  # Val images of the degraded-copy figure (never test images)
 FRAME = 256  # Evaluation frame px of images, GT and predictions
+CARD_SCALE = 3  # Model-card grid: panels upsampled before drawing, so the outlines stay sharp
+ROOM_COLOURS = (  # Fill per room category 0-8 (config.ROOM_CATEGORIES order), light over the plan
+    (134, 239, 172), (253, 224, 71), (147, 197, 253), (196, 181, 253), (103, 232, 249),
+    (253, 164, 175), (214, 211, 209), (253, 186, 116), (228, 228, 231))
+OPENING_COLOURS = {9: (37, 99, 235), 10: (220, 38, 38)}  # Window blue, door red (ROOM_OPENINGS)
 
 
 def load_run(folder):
@@ -155,22 +160,77 @@ def per_image_f1(predictions, records):
     return 100 * 2 * pr[:, 0] * pr[:, 1] / np.maximum(pr.sum(axis=1), 1e-9)
 
 
-def draw(image, rooms, openings=()):
-    """Image with room polygons (filled light, outlined black) and openings (thick grey)."""
-    canvas = image.copy()
-    canvas = (0.55 * canvas + 0.45 * 255).astype(np.uint8)  # Faded plan under the polygons
+def vertices(polygon, scale=1):
+    """Polygon or line vertices as integer pixels of an image upsampled by scale."""
+    return np.round(np.asarray(polygon) * scale).astype(np.int32)
+
+
+def draw(image, rooms, openings=(), fills=None, lines=None, scale=1):
+    """Image with room polygons (filled, outlined black) and thick openings, grey by default."""
+    if scale > 1:
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    canvas = (0.55 * image + 0.45 * 255).astype(np.uint8)  # Faded plan under the polygons
     fill = canvas.copy()
-    for polygon in rooms:
-        points = np.round(np.asarray(polygon)).astype(np.int32)
-        cv2.fillPoly(fill, [points], (212, 212, 216))
+    for i, polygon in enumerate(rooms):
+        cv2.fillPoly(fill, [vertices(polygon, scale)], fills[i] if fills else (212, 212, 216))
     canvas = cv2.addWeighted(fill, 0.6, canvas, 0.4, 0)
     for polygon in rooms:
-        points = np.round(np.asarray(polygon)).astype(np.int32)
-        cv2.polylines(canvas, [points], True, (10, 10, 12), 1, cv2.LINE_AA)
-    for line in openings:
-        points = np.round(np.asarray(line)).astype(np.int32)
-        cv2.polylines(canvas, [points], False, (113, 113, 122), 2, cv2.LINE_AA)
+        cv2.polylines(canvas, [vertices(polygon, scale)], True, (10, 10, 12), scale, cv2.LINE_AA)
+    for i, line in enumerate(openings):
+        cv2.polylines(canvas, [vertices(line, scale)], False,
+                      lines[i] if lines else (113, 113, 122), 2 * scale, cv2.LINE_AA)
     return canvas
+
+
+def plan_box(image, margin=6):
+    """Frame px (top, bottom, left, right) around the non-white plan, so the padding is cut."""
+    ys, xs = np.nonzero(image.min(axis=2) < 250)
+    return (max(ys.min() - margin, 0), min(ys.max() + 1 + margin, FRAME),
+            max(xs.min() - margin, 0), min(xs.max() + 1 + margin, FRAME))
+
+
+def plot_card(images, records, predictions, picks, path):
+    """Model-card header: test plans, their ground truth and predictions, rooms by type."""
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
+
+    from trajanos.models.planformer.config import ROOM_CATEGORIES, ROOM_OPENINGS
+
+    # Columns as wide as their cropped plans, so every row has one height
+    by_id = {int(p["image_id"]): p for p in predictions}
+    boxes = [plan_box(np.asarray(images[i])) for i in picks]
+    widths = [(right - left) / (bottom - top) for top, bottom, left, right in boxes]
+    fig, axes = plt.subplots(3, len(picks), figsize=(3.2 * sum(widths) + 0.6, 10.6),
+                             gridspec_kw={"width_ratios": widths})
+    for col, (i, box) in enumerate(zip(picks, boxes, strict=True)):
+        image, record = np.asarray(images[i]), records[i]
+        panels = [cv2.resize(image, None, fx=CARD_SCALE, fy=CARD_SCALE,
+                             interpolation=cv2.INTER_CUBIC)]
+        for p in (record, by_id[int(record["image_id"])]):  # Ground truth, prediction
+            panels.append(draw(image, [r["polygon"] for r in p["rooms"]],
+                               [o["polygon"] for o in p["openings"]],
+                               [ROOM_COLOURS[r["category"]] for r in p["rooms"]],
+                               [OPENING_COLOURS[o["category"]] for o in p["openings"]],
+                               CARD_SCALE))
+        top, bottom, left, right = (CARD_SCALE * v for v in box)
+        for ax, panel in zip(axes[:, col], panels, strict=True):
+            ax.imshow(panel[top:bottom, left:right])
+            ax.axis("off")
+    for ax, title in zip(axes[:, 0], ("Plan", "Ground truth", "PlanFormer"), strict=True):
+        ax.text(-0.04, 0.5, title, transform=ax.transAxes, rotation=90, ha="right",
+                va="center", fontsize=13, color=style.TEXT)
+
+    # Legend: room types, then windows and doors
+    handles = [Patch(facecolor=np.array(c) / 255, edgecolor=style.DARK, label=name)
+               for c, name in zip(ROOM_COLOURS, ROOM_CATEGORIES, strict=True)]
+    handles += [Line2D([0], [0], color=np.array(OPENING_COLOURS[k]) / 255, linewidth=3,
+                       label=name) for k, name in zip(ROOM_OPENINGS, ("Window", "Door"),
+                                                      strict=True)]
+    fig.legend(handles=handles, loc="lower center", ncol=6, frameon=False, fontsize=12)
+    fig.tight_layout(rect=(0.02, 0.07, 1, 1))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, metadata={"Software": None})
+    plt.close(fig)
 
 
 def plot_examples(images, records, planformer, raster2seq, out):

@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: If you use this code, please cite it as below.
+type: software
+title: "Room Polygons from Dense Maps: A Pre-registered Comparison with Raster2Seq on CubiCasa5K"
+abstract: >-
+  Code, pre-registered protocol history and paper sources of the PlanFormer room stage: typed
+  room polygons and window and door segments from raster floor plans, compared with Raster2Seq on
+  CubiCasa5K under a frozen protocol.
+authors:
+  - family-names: Leupold
+    given-names: Mark-Daniel
+    email: mark.d.leupold@gmail.com
+license: CC-BY-NC-SA-4.0
+repository-code: https://github.com/Moooooin/planformer-rooms-cubicasa5k
+url: https://huggingface.co/marklpd/planformer-rooms-cubicasa5k
+keywords:
+  - floor plans
+  - room segmentation
+  - vectorization
+  - CubiCasa5K
+  - pre-registration

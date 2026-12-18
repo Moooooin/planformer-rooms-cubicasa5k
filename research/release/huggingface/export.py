@@ -37,7 +37,14 @@ RUN_FILES = ("settings.json", "result.json", "decode.json", "test.json")
 
 # Authorship (the Hub repository is chosen by the owner at export: --repo)
 TITLE = "PlanFormer rooms"
-AUTHOR = ("Leupold", "Mark")  # Family name, given names (the git author)
+AUTHOR = ("Leupold", "Mark-Daniel")  # Family name, given names (as on the paper)
+CODE_URL = "https://github.com/Moooooin/planformer-rooms-cubicasa5k"  # Public research code
+
+# Header grid of the card: test plans, ground truth and these weights' test predictions
+GRID = "images/rooms_grid.png"
+GRID_IMAGES = 4  # Columns, drawn at random with GRID_SEED: not picked by score or by hand
+GRID_SEED = 0
+BINARY = (".safetensors", ".png")  # Files the local-path check does not read as text
 
 # config.json: settings that rebuild RoomNet and its decode; DINOv3 ones as the backbone's entry
 SETTINGS = ("ROOM_BACKBONE", "ROOM_FRAME", "ROOM_INPUT", "ROOM_UPSAMPLE", "ROOM_STEM_DIM",
@@ -254,7 +261,10 @@ def model_card(run, seeds, compare, overlap, config):
         f"floor-plan raster into room polygons with {len(categories)} room types and window and "
         f"door segments. It is trained on CubiCasa5K, built on {name} with "
         f"~{num(cost['parameters'] / 1e6)}M parameters, and released for **research only** "
-        f"under {terms}.")
+        f"under {terms}. Training, evaluation and the protocol history are on "
+        f"[GitHub]({CODE_URL}).")
+    header = (f"![PlanFormer rooms grid]({GRID})\n\n*Randomly drawn CubiCasa5K test images. "
+              f"Rows: plan, ground truth, and the rooms, windows and doors these weights predict.*")
 
     tta_feature = (
         f"**Eight-view test-time augmentation**: probabilities are averaged over the flips and "
@@ -339,6 +349,7 @@ def model_card(run, seeds, compare, overlap, config):
         "| `config.json` | Architecture, decode and TTA settings, provenance |",
         "| `planformer_rooms.py` | Model code, decode, `load`, `predict_polygons`, `to_frame` |",
         "| `eval/metrics.json` | Test metrics of these weights, the frozen Study A comparison |",
+        f"| `{GRID}` | The test images above, with these weights' test predictions |",
         "| `requirements.txt` | Package versions the export was checked with |",
         "| `LICENSE`, `CITATION.cff` | Licence with third-party notices, citation |",
     ])
@@ -548,7 +559,7 @@ def model_card(run, seeds, compare, overlap, config):
         f"the baseline, {REFERENCES['raster2seq']}.")
 
     return "\n\n".join([
-        f"---\n{yaml_text}---", intro, "# Key Features\n\n" + features,
+        f"---\n{yaml_text}---", header, intro, "# Key Features\n\n" + features,
         "# How the room stage works\n\n" + method, "# Usage\n\n" + usage,
         "## Files\n\n" + files, uses, data, evaluation, seeds_text, secondary, training,
         "## Environmental cost\n\n" + cost_text, limitations, licence, citation,
@@ -590,6 +601,7 @@ def citation_file(run, config):
         "date-released": utc_now()[:10],
         "license": LICENCE_SPDX,
         "url": f"https://huggingface.co/{config['hub_repo']}",
+        "repository-code": CODE_URL,
         "keywords": ["floor plans", "room segmentation", "vectorization", "CubiCasa5K"],
     }
     return yaml.safe_dump(record, sort_keys=False, allow_unicode=True)
@@ -655,6 +667,21 @@ def equivalence(folder, state, config, images):
     return sum(len(p["rooms"]) + len(p["openings"]) for p in found)
 
 
+def header_grid(run_dir, path, size):
+    """The card's header grid from the run's test predictions (made at its single test pass)."""
+    from research.figures import rooms as figures
+    from research.figures import style
+
+    predictions = Path(run_dir) / "predictions_test.json"
+    if not predictions.is_file():
+        raise InvalidInput(f"{predictions} is missing: the card's grid shows the test predictions")
+    images, records = load_split(ROOM_DATASET_DIR, "test", size)
+    picks = sorted(np.random.default_rng(GRID_SEED).choice(len(records), GRID_IMAGES,
+                                                           replace=False))
+    style.apply()
+    figures.plot_card(images, records, json.loads(predictions.read_text()), picks, path)
+
+
 def export(run_dir, seed_dirs=(), out_dir=OUT_DIR, repo=None):
     """Hub folder of a finished, tested run: weights, config, code, card, licence, citation."""
     if not repo or repo.count("/") != 1:
@@ -717,10 +744,11 @@ def export(run_dir, seed_dirs=(), out_dir=OUT_DIR, repo=None):
     (partial / "requirements.txt").write_text(requirements_file(config))
     (partial / "eval" / "metrics.json").write_text(
         json.dumps(eval_record(run, compare, overlap), indent=2, sort_keys=True) + "\n")
+    header_grid(run_dir, partial / GRID, settings["ROOM_INPUT"])
 
     # Checks: no local paths in the text files, identical output of both implementations
     local = [str(p.resolve()) for p in (Path.home(), DATA_DIR, MODEL_DIR, Path(run_dir))]
-    leaks = [f.name for f in partial.rglob("*") if f.suffix != ".safetensors" and f.is_file()
+    leaks = [f.name for f in partial.rglob("*") if f.suffix not in BINARY and f.is_file()
              and any(path in f.read_text() for path in local)]
     if leaks:
         raise InvalidInput(f"{leaks} hold local paths; kept {partial} for review")
