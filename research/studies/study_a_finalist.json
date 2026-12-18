@@ -1,0 +1,44 @@
+{
+ "experiment": "rooms_dinov3_convnext_t",
+ "seeds": [
+  42,
+  43,
+  44
+ ],
+ "runs": {
+  "rooms_dinov3_convnext_t-s42": "sha256:7e844b85b96e501fca67d7419bc3eec14ce637eafc43ee2d8653e5aab7b5527f",
+  "rooms_dinov3_convnext_t-s43": "sha256:54046f1da38d6fe8f42c5e89bb0feb14ef7becc51f3c4bdd80355f82ee511eaf",
+  "rooms_dinov3_convnext_t-s44": "sha256:556034b9af89e3e10bb7eb82a3866bb0bfb9f2e043e1b6d62c98b2f0eaa7a725"
+ },
+ "rule": "highest mean val room_f1; within 0.1 the higher mean of ['room_f1', 'corner_f1', 'angle_f1', 'room_sem_f1', 'window_door_f1']",
+ "val": {
+  "rooms_convnext": {
+   "room_f1": 92.03468577141189,
+   "official_mean": 77.52651050286993
+  },
+  "rooms_dinov3_s": {
+   "room_f1": 90.749733111776,
+   "official_mean": 76.09820206620215
+  },
+  "rooms_dinov3_b": {
+   "room_f1": 91.69092057751173,
+   "official_mean": 77.49848744856442
+  },
+  "rooms_dinov3_convnext_t": {
+   "room_f1": 92.4127524961807,
+   "official_mean": 78.0872225503334
+  },
+  "rooms_convnext_s": {
+   "room_f1": 91.9932035311487,
+   "official_mean": 77.54656881975741
+  }
+ },
+ "candidates": [
+  "rooms_convnext",
+  "rooms_dinov3_s",
+  "rooms_dinov3_b",
+  "rooms_dinov3_convnext_t",
+  "rooms_convnext_s"
+ ],
+ "decided_at": "2026-12-18T02:47:51.561+00:00"
+}
