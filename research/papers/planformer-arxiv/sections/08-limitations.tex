@@ -2,11 +2,11 @@
 % pre-training data, CC BY-NC-SA weights) and the remaining scope limits of Study A.
 \section{Limitations}\label{sec:limitations}
 
-\paragraph{Seen layouts.} \res{SeenPercent}\,\% of the test layouts (\res{SeenImages} of 509)
-occur in the training or validation split, and a lookup alone would score them like a strong
-method. This affects every method trained on the official split, including all published
-numbers in \cref{tab:published}. We repeat our comparison on the unseen layouts, but we cannot
-do so for the methods we did not run.
+\paragraph{Layout similarity.} The ground-truth audit flags \res{SeenPercent}\,\% of test
+images (\res{SeenImages} of 509). Flagged images have a high-scoring annotation candidate,
+and unflagged images may have similarities the shortlist misses. The audit measures annotation
+similarity. Its effect on training and model performance is unknown. The unflagged-subset
+comparison covers the two systems whose predictions we scored.
 
 \paragraph{Published comparisons.} Beyond Raster2Seq, every comparison uses published numbers.
 They may differ from ours in preprocessing, in the window and door ground truth and in the
@@ -15,12 +15,12 @@ evaluator version, and we did not reproduce them.
 \paragraph{Cost of the eight views.} The dihedral averaging runs the network eight times per
 image, \res{GflopsTta} instead of \res{Gflops} GFLOPs. The one-view row of \cref{tab:robust}
 shows what a single view gives up with the same weights. The decode adds CPU time on top of the
-network (\cref{tab:efficiency}).
+network (\cref{sec:efficiency}).
 
 \paragraph{DINOv3 pre-training data.} DINOv3 is pre-trained on a curated set of web images whose
-content we cannot inspect. We cannot rule out that it contains floor plans, including plans
-from the same sources as CubiCasa5K. ConvNeXt-T and ConvNeXt-S use ImageNet-1k. This matters for every
-configuration with a DINOv3 encoder, and for the comparison if the finalist is one of them.
+content we cannot inspect. It may contain floor plans, including plans from the same sources
+as CubiCasa5K. The finalist uses DINOv3 pre-training. The system comparison measures the combined
+effects of the encoder, decoder, training and inference settings.
 The DINOv3 weights are distributed under Meta's own licence.
 
 \paragraph{Licence of the weights.} CubiCasa5K is released under CC BY-NC-SA 4.0, so weights

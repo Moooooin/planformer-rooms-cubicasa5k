@@ -70,8 +70,9 @@ mean of the five official validation F1 scores) by \res{DecodeGain} points on av
 seeds, and \cref{tab:decode} lists the tuned values. Its effect on test appears in the
 untuned-decode row of \cref{tab:robust}.
 
-\paragraph{Training time.} The longest single run in \cref{tab:val} took \res{TrainHoursMax}
-of wall-clock time, against the budget of 35 GPU hours per seed. \Cref{fig:curves} shows
+\paragraph{Training time.} Among runs with local timing records, the longest took
+\res{TrainHoursMax} of wall-clock time. The protocol set a budget of 35 GPU hours per seed.
+\Cref{fig:curves} shows
 the validation scores per epoch of the finalist's first seed.
 
 \begin{figure}[t]

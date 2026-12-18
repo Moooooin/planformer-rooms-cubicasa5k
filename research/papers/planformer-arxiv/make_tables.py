@@ -36,11 +36,14 @@ GENERATED = PAPER_DIR / "generated"
 FIGURES = PAPER_DIR / "figures"
 COMPARE = REPO / OUT  # study_a_rooms.py: the finalist's tested seeds against Raster2Seq
 OVERLAP_FILE = REPO / OVERLAP  # cubicasa_overlap.py: test layouts seen in train or val
-CEILING_FILE = REPO / "data" / "runs" / "study_a" / "evaluator_ceiling.json"  # Ground truth
+SELF_SCORE_FILE = REPO / "data" / "runs" / "study_a" / "evaluator_ceiling.json"  # Ground truth
 # scored as its own prediction (research/experiments/evaluator_ceiling.py), no model involved
 R2S_CPU = REPO / R2S_EVAL / "reproduction.json"  # raster2seq.py: reproduction on the local CPU
 R2S_GPU = REPO / R2S_RUNS / "eval_test_all_cuda" / "reproduction.json"  # Same, on a CUDA GPU
+SPEED_FILE = REPO / "data" / "runs" / "study_a" / "speed.json"  # research/benchmarks/speed.py:
+# both methods end to end on one GPU in one session, batch 1 and batched
 RUNS = REPO / MODEL_DIR / "planformer"  # Room run folders <experiment>-s<seed> (RUN_DIR default)
+COLAB_RUNS = REPO / "data" / "colab-downloads" / "runs" / "planformer_rooms"
 FIGURE_SOURCE = REPO / "data" / "figures" / "rooms"  # research/figures/rooms.py --out default
 
 # Published CubiCasa5K test F1 of earlier methods (research/benchmarks/published.py, Raster2Seq
@@ -91,6 +94,7 @@ NO_REPRO = "Raster2Seq reproduction (raster2seq.py)"
 NO_OVERLAP = "layout overlap (cubicasa\\_overlap.py)"
 NO_FINALIST = "finalist (study\\_a\\_finalist.py)"
 NO_GPU = "Raster2Seq reproduction on a GPU (raster2seq.py)"
+NO_SPEED = "speed of both methods on one GPU (speed.py)"
 
 
 def read(path):
@@ -171,12 +175,12 @@ def secondary_sentence(metrics):
     return f"The paired interval of the difference {listing(parts)}."
 
 
-def ablation_sentence(val, done):
+def ablation_sentence(val):
     """Mean val Room F1 of each finished variant minus REFERENCE, as one generated sentence."""
     base = val.get(REFERENCE)
     found = [e for e in CHANGES if val.get(e)]
     if not base or not found:
-        return "No variant was run to completion." if done else pending("val runs")
+        return pending("validation summaries")
     reference = mean(base.values(), "val", PRIMARY)
     changes = [f"{signed(mean(val[e].values(), 'val', PRIMARY) - reference)} points {CHANGES[e]}"
                for e in found]
@@ -191,27 +195,25 @@ def reproduced(repro, k):
     return repro["metrics"][k.removesuffix("_f1")]["ours"][2]
 
 
-def find_run(name, runs, compare):
-    """Run folder of name: its compare run_dirs entry if on this machine, else runs / name."""
-    folders = [Path(d) for d in (compare or {}).get("run_dirs", [])] + [runs / name]
-    return next((f for f in folders if f.name == name and f.is_dir()), None)
-
-
-def finished(experiment, runs):
+def finished(experiment, roots):
     """Per finished seed of experiment: val F1s, tuned decode, decode gain, training hours."""
     out = {}
     for seed in RUN_SEEDS:
-        folder = runs / f"{experiment}-s{seed}"
-        result = read(folder / "result.json")
-        if result is None:
+        folders = [root / f"{experiment}-s{seed}" for root in roots]
+        folder = next((f for f in folders if (f / "result.json").is_file()), None)
+        if folder is None:
             continue
+        result = read(folder / "result.json")
         tuning = read(folder / "decode.json")
-        epochs = [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
+        log = folder / "metrics.jsonl"
+        epochs = (
+            [json.loads(line) for line in log.read_text().splitlines()] if log.is_file() else []
+        )
         out[seed] = {
             "val": result["val"], "decode": result["decode"],
             "degraded": read(folder / "val_degraded.json"),
-            "gain": tuning["objective"] - tuning["history"][0]["value"],  # [0]: ROOM_DECODE
-            "hours": sum(e["minutes"] for e in epochs) / 60,  # Epoch + val time, per session
+            "gain": tuning["objective"] - tuning["history"][0]["value"] if tuning else None,
+            "hours": sum(e["minutes"] for e in epochs) / 60 if epochs else None,
             "gpu": trained_on(folder),
         }
     return out
@@ -219,16 +221,64 @@ def finished(experiment, runs):
 
 def trained_on(folder):
     """Short name of the GPU that trained a run (environment.txt: "gpu" line, else nvidia-smi)."""
-    lines = (folder / "environment.txt").read_text().splitlines()
+    environment = folder / "environment.txt"
+    if not environment.is_file():
+        return None
+    lines = environment.read_text().splitlines()
     named = [line.removeprefix("gpu ") for line in lines[:3] if line.startswith("gpu ")]
     found = named or re.findall(r"NVIDIA [A-Z0-9][\w-]*", "\n".join(lines[:40]))  # smi table
-    return found[0].removeprefix("NVIDIA ").split("-")[0] if found else "unknown GPU"
+    return short_gpu(found[0]) if found else "unknown GPU"
+
+
+def short_gpu(name):
+    """GPU model of an nvidia-smi name, e.g. "NVIDIA A100-SXM4-40GB" -> "A100"."""
+    return name.removeprefix("NVIDIA ").split("-")[0]
 
 
 def hours_by_gpu(rows):
     """Mean training hours per seed on each GPU the seeds ran on, e.g. "0.8 h (A100)"."""
+    rows = list(rows)
+    if not rows or any(r["hours"] is None or r["gpu"] is None for r in rows):
+        return pending("training logs")
     return ", ".join(f"{score(mean([r for r in rows if r['gpu'] == gpu], 'hours'))} h ({gpu})"
                      for gpu in sorted({r["gpu"] for r in rows}))
+
+
+def decode_gain(rows):
+    """Mean decode gain with a tuning record for every included seed."""
+    rows = list(rows)
+    return (signed(mean(rows, "gain")) if rows and all(r["gain"] is not None for r in rows)
+            else pending("decode logs"))
+
+
+def speed_summary(speed):
+    """Same-GPU timings (speed.json): PlanFormer as the mean of its seeds, highest throughputs."""
+    runs = list(speed["planformer"]["runs"].values())
+    r2s = speed["raster2seq"]
+    pf_views = mean(runs, "batch1_views", "mean_ms")
+    pf_batch = runs[0]["batched"]["batch"]
+
+    # Throughput: images per second of each measured setting (batch 1: one image after another)
+    pf_rates = {1: 1000 / pf_views, pf_batch: mean(runs, "batched", "images_per_s")}
+    rs_rates = {1: 1000 / r2s["batch1"]["mean_ms"]}
+    rs_rates |= {int(size): row["images_per_s"] for size, row in r2s["batched"].items()}
+    pf_best, rs_best = max(pf_rates, key=pf_rates.get), max(rs_rates, key=rs_rates.get)
+    return {
+        "gpu": short_gpu(speed["hardware"]["gpu"]), "cpu": speed["hardware"]["cpu"],
+        "cpus": speed["hardware"]["cpus"], "images": speed["images"], "warmup": speed["warmup"],
+        "pf_views": pf_views, "pf_views_median": mean(runs, "batch1_views", "median_ms"),
+        "pf_network": float(np.mean([r["batch1_views"]["network"]["mean_ms"] for r in runs])),
+        "pf_one_view": mean(runs, "batch1_one_view", "mean_ms"),
+        "pf_rate": pf_rates[pf_best], "pf_rate_batch": pf_best, "pf_batch": pf_batch,
+        "pf_workers": runs[0]["batched"]["workers"],
+        "rs_latency": r2s["batch1"]["mean_ms"], "rs_median": r2s["batch1"]["median_ms"],
+        "rs_rate": rs_rates[rs_best], "rs_rate_batch": rs_best, "rs_batches": sorted(rs_rates),
+        "rs_measure_time": (r2s["measure_time_ms"] or {}).get("mean"),
+        "latency_factor": (max(r2s["batch1"]["mean_ms"], pf_views)
+                           / min(r2s["batch1"]["mean_ms"], pf_views)),
+        "rate_factor": (max(pf_rates[pf_best], rs_rates[rs_best])
+                        / min(pf_rates[pf_best], rs_rates[rs_best])),
+    }
 
 
 def mean(rows, key, metric=None):
@@ -251,23 +301,20 @@ def layout_groups(pairs):
     return len(parent), len({root(i) for i in parent})
 
 
-def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, ceiling=None):
+def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, self_scores=None,
+            speed=None):
     """Macro name (letters only, prefixed res in TeX) -> TeX value or pending marker."""
     m = {}
 
-    # Evaluator ceiling on test: the ground truth as its own prediction (no model involved)
-    no_ceiling = pending("evaluator ceiling (evaluator\\_ceiling.py)")
-    top = ceiling["test"] if ceiling else None
+    missing_self_scores = pending("ground-truth self-scores (evaluator\\_ceiling.py)")
+    test_self_scores = self_scores["test"] if self_scores else None
     for k, s in STEMS.items():
-        m[f"Ceil{s}"] = precise(top["f1"][k]) if top else no_ceiling
-    m["CeilRepeated"] = (score(100 * top["repeated_vertices"] / top["vertices"]) if top
-                         else no_ceiling)
-    for k, s in (("corner_f1", "Corner"), ("angle_f1", "Angle")):
-        both = top and compare and repro
-        m[f"PfShare{s}"] = (score(100 * compare["metrics"][k]["planformer"] / top["f1"][k])
-                            if both else pending(NO_TEST))
-        m[f"RsShare{s}"] = (score(100 * reproduced(repro, k) / top["f1"][k]) if top and repro
-                            else no_ceiling)
+        m[f"Self{s}"] = (precise(test_self_scores["f1"][k]) if test_self_scores
+                        else missing_self_scores)
+    m["SelfRepeated"] = (
+        score(100 * test_self_scores["repeated_vertices"] / test_self_scores["vertices"])
+        if test_self_scores else missing_self_scores
+    )
 
     # Protocol constants (study_a_rooms.py, study_a_finalist.py)
     m["Margin"] = f"{MARGIN:.1f}"
@@ -322,13 +369,14 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, ceiling=N
                          else pending(NO_FINALIST))
     m["FinalistDate"] = finalist["decided_at"][:10] if finalist else pending(NO_FINALIST)
     own = val.get(name, {}) if finalist else {}
-    m["DecodeGain"] = signed(mean(own.values(), "gain")) if own else pending("finalist val runs")
-    m["TrainHours"] = hours_by_gpu(list(own.values())) if own else pending("finalist val runs")
-    longest = max((r for runs in val.values() for r in runs.values()), key=lambda r: r["hours"],
-                  default=None)
+    m["DecodeGain"] = decode_gain(own.values())
+    m["TrainHours"] = hours_by_gpu(own.values())
+    timed = (r for runs in val.values() for r in runs.values()
+             if r["hours"] is not None and r["gpu"] is not None)
+    longest = max(timed, key=lambda r: r["hours"], default=None)
     m["TrainHoursMax"] = (f"{score(longest['hours'])} h ({longest['gpu']})" if longest
                           else pending("val runs"))
-    m["AblationSentence"] = ablation_sentence(val, compare is not None)
+    m["AblationSentence"] = ablation_sentence(val)
     m["Candidates"] = str(len(CANDIDATES))
     names = {"ink": "line tone", "paper": "paper tone", "scale": "resolution factor",
              "blur": "blur $\\sigma$ (px)", "noise": "noise $\\sigma$", "jpeg": "JPEG quality"}
@@ -359,8 +407,6 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, ceiling=N
         m[f"Diff{s}Low"] = signed(row["difference_ci95"][0]) if row else pending(NO_TEST)
         m[f"Diff{s}High"] = signed(row["difference_ci95"][1]) if row else pending(NO_TEST)
     room = compare["metrics"][PRIMARY] if compare else None
-    m["RsRoomHalf"] = (precise((room["raster2seq_ci95"][1] - room["raster2seq_ci95"][0]) / 2)
-                       if compare else pending(NO_TEST))
     m["PfWdReleased"] = (precise(float(np.mean(released))) if released
                          else pending("released W\\&D of the test runs (test.json)"))
 
@@ -404,8 +450,6 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, ceiling=N
                           else pending(NO_TEST))
     m["UnseenDiffHigh"] = (signed(unseen["metrics"][PRIMARY]["difference_ci95"][1]) if compare
                            else pending(NO_TEST))
-    m["UnseenSentence"] = (rule_sentence(unseen, "on the unseen layouts") if compare
-                           else pending(NO_TEST))
     overlap_row = compare["checks"]["overlap_filter"] if compare else None
     m["OverlapPfDelta"] = (signed(overlap_row["planformer"] - room["planformer"]) if compare
                            else pending(NO_TEST))
@@ -421,6 +465,7 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, ceiling=N
 
     # Seed ensemble (pre-registered, descriptive): one decode over the mean probabilities
     ens = (compare or {}).get("ensemble")
+    m["EnsembleAvailable"] = "1" if ens else "0"
     no_ens = pending("ensemble (planformer\\_rooms\\_ensemble.py)")
     for k, s in STEMS.items():
         row = ens["metrics"][k] if ens else None
@@ -440,18 +485,37 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, ceiling=N
     m["Params"] = score(cost[0]["parameters"] / 1e6) if cost else pending(NO_TEST)
     m["Gflops"] = score(cost[0]["gflops_per_view"]) if cost else pending(NO_TEST)
     m["GflopsTta"] = score(8 * cost[0]["gflops_per_view"]) if cost else pending(NO_TEST)
-    m["PredictTta"] = (f"{1000 * mean(cost, 'predict_s_per_image_tta'):.1f}" if cost
-                       else pending(NO_TEST))
-    m["PredictNoTta"] = (f"{1000 * mean(cost, 'predict_s_per_image_no_tta'):.1f}" if cost
-                         else pending(NO_TEST))
-    m["PredictOneTta"] = (f"{1000 * mean(cost, 'predict_s_per_image_b1_tta'):.1f}" if cost
-                          else pending(NO_TEST))
-    m["PredictOneNoTta"] = (f"{1000 * mean(cost, 'predict_s_per_image_b1_no_tta'):.1f}" if cost
-                            else pending(NO_TEST))
-    m["Batch"] = str(cost[0]["batch"]) if cost else pending(NO_TEST)
-    m["DecodeMs"] = f"{1000 * mean(cost, 'decode_s_per_image'):.1f}" if cost else pending(NO_TEST)
-    m["DecodeWorkers"] = str(cost[0]["decode_workers"]) if cost else pending(NO_TEST)
-    m["TestGpu"] = tex(cost[0]["gpu"]) if cost else pending(NO_TEST)
+
+    # Speed of both methods end to end on one GPU (speed.py), PlanFormer with eight views
+    sp = speed_summary(speed) if speed else None
+    no_speed = pending(NO_SPEED)
+    m["SpeedGpu"] = sp["gpu"] if sp else no_speed
+    m["SpeedCpu"] = tex(sp["cpu"] or "unknown CPU") if sp else no_speed
+    m["SpeedCpus"] = str(sp["cpus"]) if sp else no_speed
+    m["SpeedImages"] = str(sp["images"]) if sp else no_speed
+    m["SpeedWarmup"] = str(sp["warmup"]) if sp else no_speed
+    m["PfLatency"] = score(sp["pf_views"]) if sp else no_speed
+    m["PfLatencyMedian"] = score(sp["pf_views_median"]) if sp else no_speed
+    m["PfLatencyNetwork"] = score(sp["pf_network"]) if sp else no_speed
+    m["PfLatencyOneView"] = score(sp["pf_one_view"]) if sp else no_speed
+    m["RsLatency"] = score(sp["rs_latency"]) if sp else no_speed
+    m["RsLatencyMedian"] = score(sp["rs_median"]) if sp else no_speed
+    m["LatencyFactor"] = score(sp["latency_factor"]) if sp else no_speed
+    m["LatencyWord"] = ("faster" if sp["pf_views"] < sp["rs_latency"] else "slower") if sp \
+        else no_speed
+    m["PfThroughput"] = score(sp["pf_rate"]) if sp else no_speed
+    m["PfThroughputBatch"] = str(sp["pf_rate_batch"]) if sp else no_speed
+    m["PfBatch"] = str(sp["pf_batch"]) if sp else no_speed
+    m["PfWorkers"] = str(sp["pf_workers"]) if sp else no_speed
+    m["RsThroughput"] = score(sp["rs_rate"]) if sp else no_speed
+    m["RsThroughputBatch"] = str(sp["rs_rate_batch"]) if sp else no_speed
+    m["RsBatches"] = (", ".join(map(str, sp["rs_batches"][:-1])) + f" and {sp['rs_batches'][-1]}"
+                      if sp else no_speed)
+    m["ThroughputFactor"] = score(sp["rate_factor"]) if sp else no_speed
+    m["ThroughputWord"] = ("higher" if sp["pf_rate"] > sp["rs_rate"] else "lower") if sp \
+        else no_speed
+    m["RsMeasureTime"] = (f"{sp['rs_measure_time']:.0f}" if sp and sp["rs_measure_time"]
+                          else no_speed)
     return m
 
 
@@ -533,8 +597,8 @@ def robust_table(compare):
     lines = ["\\begin{tabular}{@{}lrccc@{\\hspace{5pt}}l@{}}", "\\toprule",
              "Analysis & Images & PF & R2S & Difference [95\\,\\% CI] & Verdict \\\\",
              "\\midrule"]
-    labels = ("All images (primary)", "Unseen layouts", "Overlap filter on", "Room IoU 0.75",
-              "Raster2Seq run on a GPU", "One view (no TTA)", "Untuned decode",
+    labels = ("All images (primary)", "Unflagged by layout audit", "Overlap filter on",
+              "Room IoU 0.75", "Raster2Seq run on a GPU", "One view (no TTA)", "Untuned decode",
               "Ensemble of the seeds")
     if compare is None:
         rows = [f"{label} & \\multicolumn{{5}}{{c}}{{{pending('test')}}} \\\\" for label in labels]
@@ -543,7 +607,8 @@ def robust_table(compare):
     # Every row paired by building cluster against Raster2Seq on the same test images
     n = compare["images"]
     rows = {"All images (primary)": (compare["metrics"][PRIMARY], n),
-            "Unseen layouts": (compare["unseen"]["metrics"][PRIMARY], compare["unseen"]["images"]),
+            "Unflagged by layout audit": (compare["unseen"]["metrics"][PRIMARY],
+                                         compare["unseen"]["images"]),
             "Overlap filter on": (compare["checks"]["overlap_filter"], n),
             "Room IoU 0.75": (compare["checks"]["room_iou_0.75"], n),
             "Raster2Seq run on a GPU": (compare["checks"].get("raster2seq_cuda"), n),
@@ -564,32 +629,36 @@ def robust_table(compare):
     return lines + ["\\bottomrule", "\\end{tabular}"]
 
 
-def efficiency_table(compare, r2s_gpu, val, finalist):
-    """Parameters, FLOPs, time per image at batch 1, training hours per seed, each with its GPU."""
+def efficiency_table(compare, r2s_gpu, val, finalist, speed):
+    """Parameters, FLOPs, same-GPU batch-1 time and throughput (speed.json), training per seed."""
     cost = compare["efficiency"] if compare else []
     own = val.get(finalist["experiment"], {}) if finalist else {}
-    hours = hours_by_gpu(list(own.values())) if own else pending("val runs")
+    hours = hours_by_gpu(own.values())
+    sp = speed_summary(speed) if speed else None
+    no_speed = pending(NO_SPEED)
     lines = ["\\begin{tabular}{@{}lrrrrl@{}}", "\\toprule",
-             "Method & Params & GFLOPs & Batch 1 & Decode & Training \\\\",
-             " & (M) & per view & (ms/img) & (ms/img) & per seed \\\\", "\\midrule"]
-    for label, key in (("PlanFormer, 8 views", "predict_s_per_image_b1_tta"),
-                       ("PlanFormer, 1 view", "predict_s_per_image_b1_no_tta")):
-        if cost:
-            lines.append(f"{label} & {score(cost[0]['parameters'] / 1e6)} & "
-                         f"{score(cost[0]['gflops_per_view'])} & {1000 * mean(cost, key):.1f} & "
-                         f"{1000 * mean(cost, 'decode_s_per_image'):.1f} & {hours} \\\\")
-        else:
-            lines.append(f"{label} & \\multicolumn{{4}}{{c}}{{{pending('test')}}} & {hours} \\\\")
-    # Raster2Seq: parameters counted by the reproduction; time and training as published, A6000
+             "Method & Params & GFLOPs & Batch 1 & Throughput & Training \\\\",
+             " & (M) & per view & (ms/img) & (img/s) & per seed \\\\", "\\midrule"]
+    size = (f"{score(cost[0]['parameters'] / 1e6)} & {score(cost[0]['gflops_per_view'])}" if cost
+            else f"\\multicolumn{{2}}{{c}}{{{pending(NO_TEST)}}}")
+    for label, latency, rate in (("PlanFormer, 8 views", "pf_views", "pf_rate"),
+                                 ("PlanFormer, 1 view", "pf_one_view", None)):
+        timing = (f"{score(sp[latency])} & {score(sp[rate]) if rate else '--'}" if sp
+                  else f"\\multicolumn{{2}}{{c}}{{{no_speed}}}")
+        lines.append(f"{label} & {size} & {timing} & {hours} \\\\")
+    # Raster2Seq: parameters counted from the released model, timed on the same GPU; training
+    # as published (A6000)
     counted = r2s_gpu is not None and "parameters" in r2s_gpu
     params = score(r2s_gpu["parameters"] / 1e6) if counted else pending(NO_GPU)
-    lines += [f"Raster2Seq & {params} & -- & {1000 * R2S_SAMPLING_S:.0f} & incl. & "
+    timing = (f"{score(sp['rs_latency'])} & {score(sp['rs_rate'])}" if sp
+              else f"\\multicolumn{{2}}{{c}}{{{no_speed}}}")
+    lines += [f"Raster2Seq & {params} & -- & {timing} & "
               f"{score(R2S_TRAIN_HOURS)} h ({R2S_GPU_NAME}) \\\\", "\\bottomrule",
               "\\end{tabular}"]
     return lines
 
 
-def val_table(val, finalist, done):
+def val_table(val, finalist):
     """Validation only: candidates and single-setting variants, tuned decode and 8 views."""
     lines = ["\\begin{tabular}{@{}lc" + "c" * len(OFFICIAL) + "ccc@{}}", "\\toprule",
              "Configuration & Seeds & " + " & ".join(HEADS[k] for k in OFFICIAL)
@@ -601,19 +670,20 @@ def val_table(val, finalist, done):
         label = LABELS[experiment] + ("$^\\dagger$" if experiment == chosen else "")
         runs = val.get(experiment)
         if not runs:
-            what = "not run" if done else pending(f"val runs of {tex(experiment)}")
-            lines.append(f"{label} & 0 & \\multicolumn{{{len(OFFICIAL) + 3}}}{{c}}{{{what}}} \\\\")
+            what = pending(f"val results for {tex(experiment)}")
+            lines.append(f"{label} & -- & \\multicolumn{{{len(OFFICIAL) + 3}}}{{c}}{{{what}}} \\\\")
             continue
         rows = runs.values()
         cells = [score(mean(rows, "val", k)) for k in OFFICIAL]
         five = float(np.mean([mean(rows, "val", k) for k in OFFICIAL]))
-        lines.append(f"{label} & {len(runs)} & " + " & ".join(cells)
-                     + f" & {score(five)} & {signed(mean(rows, 'gain'))} & "
-                     + f"{hours_by_gpu(list(rows))} \\\\")
+        incomplete = experiment in CANDIDATES and len(runs) < len(RUN_SEEDS)
+        seed_count = f"{len(runs)} {pending('remaining seeds')}" if incomplete else str(len(runs))
+        lines.append(f"{label} & {seed_count} & " + " & ".join(cells)
+                     + f" & {score(five)} & {decode_gain(rows)} & {hours_by_gpu(rows)} \\\\")
     return lines + ["\\bottomrule", "\\end{tabular}"]
 
 
-def degraded_table(val, finalist, done):
+def degraded_table(val, finalist):
     """Val Room F1 clean and on each ROOM_DEGRADE copy: candidates and the scan-trained variant."""
     levels = tuple(ROOM_DEGRADE)
     lines = ["\\begin{tabular}{@{}lc" + "c" * (1 + len(levels)) + "@{}}", "\\toprule",
@@ -626,12 +696,15 @@ def degraded_table(val, finalist, done):
         label = LABELS[experiment] + ("$^\\dagger$" if experiment == chosen else "")
         rows = [r["degraded"] for r in val.get(experiment, {}).values() if r.get("degraded")]
         if not rows:
-            what = "not run" if done else pending(f"degraded val of {tex(experiment)}")
-            lines.append(f"{label} & 0 & \\multicolumn{{{1 + len(levels)}}}{{c}}{{{what}}} \\\\")
+            what = pending(f"degraded val results for {tex(experiment)}")
+            lines.append(f"{label} & -- & \\multicolumn{{{1 + len(levels)}}}{{c}}{{{what}}} \\\\")
             continue
         cells = [score(float(np.mean([r["clean"][PRIMARY] for r in rows])))]
         cells += [score(float(np.mean([r["levels"][v][PRIMARY] for r in rows]))) for v in levels]
-        lines.append(f"{label} & {len(rows)} & " + " & ".join(cells) + " \\\\")
+        expected = len(RUN_SEEDS) if experiment in CANDIDATES else len(val[experiment])
+        seed_count = (f"{len(rows)} {pending('remaining seeds')}"
+                      if len(rows) < expected else str(len(rows)))
+        lines.append(f"{label} & {seed_count} & " + " & ".join(cells) + " \\\\")
     return lines + ["\\bottomrule", "\\end{tabular}"]
 
 
@@ -660,7 +733,7 @@ def write(name, lines, sources):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=Path, default=RUNS, help="Folder of the room run folders")
+    parser.add_argument("--runs", type=Path, help="Use this folder of room runs explicitly")
     parser.add_argument("--figures", type=Path, default=FIGURE_SOURCE,
                         help="research/figures/rooms.py output folder")
     args = parser.parse_args()
@@ -671,11 +744,14 @@ if __name__ == "__main__":
     finalist = read(FINALIST)
     repro = read(R2S_CPU)
     r2s_gpu = read(R2S_GPU)
-    val = {experiment: finished(experiment, args.runs) for experiment in (*CANDIDATES, *VARIANTS)}
+    speed = read(SPEED_FILE)
+    roots = (args.runs,) if args.runs else (RUNS, COLAB_RUNS)
+    val = {experiment: finished(experiment, roots) for experiment in (*CANDIDATES, *VARIANTS)}
     released = []
     for name in (compare or {}).get("runs", []):
-        folder = find_run(name, args.runs, compare)
-        test = read(folder / "test.json") if folder else None
+        folders = [root / name for root in roots]
+        folders += [Path(d) for d in compare.get("run_dirs", []) if Path(d).name == name]
+        test = next((read(f / "test.json") for f in folders if (f / "test.json").is_file()), None)
         if test:
             released.append(test["metrics"]["window_door_released_f1"])
     if len(released) != len((compare or {}).get("runs", [])):
@@ -684,22 +760,22 @@ if __name__ == "__main__":
     # Macros and tables
     GENERATED.mkdir(exist_ok=True)
     macros = numbers(compare, overlap, finalist, repro, r2s_gpu, val, released,
-                     read(CEILING_FILE))
+                     read(SELF_SCORE_FILE), speed)
     write("numbers", [f"\\newcommand\\res{k}{{{v}}}" for k, v in macros.items()],
           ["rooms_compare.json", "cubicasa_overlap.json", "study_a_finalist.json",
-           "reproduction.json", "evaluator_ceiling.json", "run folders"])
+           "reproduction.json", "evaluator_ceiling.json", "speed.json", "run folders"])
     write("tab_main", main_table(compare, repro, released),
           ["rooms_compare.json", "reproduction.json", "test.json"])
     write("tab_published", published_table(compare, repro),
           ["Raster2Seq Table 1", "reproduction.json", "rooms_compare.json"])
     write("tab_seeds", seeds_table(compare), ["rooms_compare.json"])
     write("tab_robust", robust_table(compare), ["rooms_compare.json"])
-    write("tab_efficiency", efficiency_table(compare, r2s_gpu, val, finalist),
-          ["rooms_compare.json", "Raster2Seq GPU eval", "metrics.jsonl"])
-    write("tab_val", val_table(val, finalist, compare is not None),
+    write("tab_efficiency", efficiency_table(compare, r2s_gpu, val, finalist, speed),
+          ["rooms_compare.json", "speed.json", "Raster2Seq GPU eval", "metrics.jsonl"])
+    write("tab_val", val_table(val, finalist),
           ["result.json", "decode.json", "metrics.jsonl"])
     write("tab_decode", decode_table(val, finalist), ["planformer/config.py", "result.json"])
-    write("tab_degraded", degraded_table(val, finalist, compare is not None),
+    write("tab_degraded", degraded_table(val, finalist),
           ["val_degraded.json", "planformer/config.py"])
 
     # Figures: research/figures/rooms.py PDFs (val curves of the finalist's first seed)

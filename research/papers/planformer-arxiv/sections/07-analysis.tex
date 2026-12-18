@@ -18,16 +18,14 @@ the per-image Room F1 difference between the two methods, not by inspection, so 
 contains the image that is worst for PlanFormer relative to Raster2Seq as well as the one that
 is best.
 
-\paragraph{Evaluator ceiling.} Submitted as its own prediction, the test ground truth reaches
-a Room F1 of \res{CeilRoom}, a Corner F1 of \res{CeilCorner} and an Angle F1 of \res{CeilAngle}
-under the official evaluator (\texttt{evaluator\_ceiling.py}; no model is involved). Every
-ground-truth room repeats at least one vertex (\res{CeilRepeated}\,\% of all test vertices), and
-a repeated vertex is a ground-truth corner that no second predicted corner can match, so Corner
-and Angle F1 stay far below 100 for every method, the published numbers included. Measured
-against these ceilings, PlanFormer reaches \res{PfShareCorner}\,\% of the attainable Corner F1
-and \res{PfShareAngle}\,\% of the attainable Angle F1, Raster2Seq \res{RsShareCorner}\,\% and
-\res{RsShareAngle}\,\%. Both methods are scored on the same ground truth, so the comparison is
-unaffected.
+\paragraph{Ground-truth self-scores.} Submitted as predictions, the test annotations reach
+Room F1 of \res{SelfRoom}, Corner F1 of \res{SelfCorner} and Angle F1 of \res{SelfAngle}
+under the official evaluator (\texttt{evaluator\_ceiling.py}). Every annotated test room
+contains a repeated vertex (\res{SelfRepeated}\,\% of all vertex entries). The corner matcher
+assigns identical ground-truth coordinates to the same nearest predicted vertex. Repeated
+vertices also introduce zero-length edges into the angle calculation. These self-scores
+describe one representation of the annotations and depend on prediction rounding and vertex
+encoding.
 
 \paragraph{Failure modes of the decode.} The decode has fixed failure modes that follow from its
 construction and that the tuned settings can only shift.
@@ -56,7 +54,7 @@ construction and that the tuned settings can only shift.
 whatever its type. Raster2Seq's published Room F1 of 88.7 is of this kind, while its
 room-type-aware Room semantic F1 is 63.8. A method can therefore gain on one of the two and lose
 on the other, and we report both for that reason. The same holds for doors and windows, where
-the published 77.8 is only reached with centre-line ground truth (\cref{sec:data}). Window and
+the centre-line annotations recover the published 77.8 in our reproduction (\cref{sec:data}). Window and
 door scores in the literature are comparable only when the ground-truth variant is known.
 
 \paragraph{Reproduction gap.} The reproduced Room F1 is \res{ReproGap} points below the

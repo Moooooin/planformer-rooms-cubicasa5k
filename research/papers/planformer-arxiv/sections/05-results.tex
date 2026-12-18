@@ -87,24 +87,24 @@ the seeds, as pre-registered.
   \centering\small
   \gentable{tab_robust}{secondary analyses (rooms\_compare.json)}
   \caption{Room F1 (\%) of PlanFormer (PF, mean of three seeds) and Raster2Seq (R2S) under the
-    pre-registered secondary analyses, all from the same test pass and descriptive. Unseen
-    layouts: test images whose layout does not occur in train or val. Overlap filter and room
-    IoU 0.75 (unofficial) change the evaluator for both methods. Raster2Seq run on a GPU: the
+    descriptive analyses. The unflagged subset contains test images for which no shortlisted
+    training or validation candidate reached the layout-audit threshold. The overlap
+    filter and room IoU 0.75 (unofficial) change the evaluator for both methods. Raster2Seq run on a GPU: the
     same official evaluation on a CUDA GPU instead of the CPU run that is the comparator. One
     view and untuned decode change only PlanFormer's inference, with the same weights. Ensemble:
     the three seeds' probabilities averaged before one decode tuned on validation, a single
-    prediction set at three times the cost. Every row is paired by building cluster; the
-    intervals hold the three trained models fixed (seed variation is in \cref{tab:seeds}).}
+    prediction set using three network passes per view. Every completed row is paired by building
+    cluster. The intervals hold the three trained models fixed (seed variation is in \cref{tab:seeds}).}
   \label{tab:robust}
 \end{table*}
 
 \Cref{tab:robust} repeats the primary comparison under the pre-registered analyses, and
 against the same Raster2Seq evaluation run on a GPU.
 
-\paragraph{Unseen layouts.} On the \res{UnseenTested} test images whose layout does not occur in
-the training or validation split, PlanFormer reaches \res{UnseenPf} and Raster2Seq
+\paragraph{Unflagged test images.} On the \res{UnseenTested} test images unflagged against
+training and validation by the layout audit, PlanFormer reaches \res{UnseenPf} and Raster2Seq
 \res{UnseenRs}, a difference of \res{UnseenDiff} points (\res{UnseenDiffLow} to
-\res{UnseenDiffHigh}). \res{UnseenSentence}
+\res{UnseenDiffHigh}).
 
 \paragraph{Evaluator options.} Switching on Raster2Seq's overlap filter, and raising the room
 match threshold to an IoU of 0.75, changes the evaluator for both methods on the same
@@ -118,14 +118,20 @@ the tuned one it is \res{DefaultDecode} (\res{DefaultDecodeDelta} points). Both 
 same weights as the primary comparison and are paired against Raster2Seq like it, so they show
 whether the comparison holds with a single view or without the tuned decode.
 
-\paragraph{Seed ensemble.} Averaging the class and map probabilities of the three seeds (eight
+\paragraph{Seed ensemble.} The first ensemble attempt stopped before test scoring because the
+configuration check compared seed-specific settings. The ensemble is a descriptive analysis under
+the second protocol amendment.
+\ifcsname resEnsembleAvailable\endcsname
+\ifnum\resEnsembleAvailable=1\relax
+Averaging the class and map probabilities of the three seeds (eight
 views each) before one decode, tuned on validation for the ensemble, gives a Room F1 of
 \res{EnsRoom} (\res{EnsRoomDelta} points relative to the mean of the seeds) and a difference to
 Raster2Seq of \res{EnsDiff} points (\res{EnsDiffLow} to \res{EnsDiffHigh}). Corner F1 changes by
 \res{EnsCornerDelta} and Angle F1 by \res{EnsAngleDelta} points. The ensemble has
-\res{EnsParams} million parameters and takes \res{EnsPredictOneTta} ms per image at batch 1 with
-eight views. It was pre-registered as a descriptive row; the claim rests on the mean of the
-seeds.
+\res{EnsParams} million parameters, and its networks take \res{EnsPredictOneTta} ms per image at
+batch 1 with eight views, decoding not included.
+\fi
+\fi
 
 \subsection{Efficiency}\label{sec:efficiency}
 
@@ -133,21 +139,29 @@ seeds.
   \centering\footnotesize
   \setlength\tabcolsep{3pt}
   \gentable{tab_efficiency}{efficiency (rooms\_compare.json)}
-  \caption{Cost per image at batch 1 and training cost per seed. PlanFormer: mean over the tested
-    seeds on the test GPU (\res{TestGpu}), decode on CPU worker processes, training as wall clock
-    per seed summed over epochs (validation included), with the GPU of the seeds. Raster2Seq:
-    parameters counted from its released model; sampling time at batch 1 (decoding included)
-    and training time as published, both on one A6000~\cite{phung2026raster2seq}.}
+  \caption{Speed of both methods on one \res{SpeedGpu} in the same session, and training cost per
+    seed. Batch 1: mean time per image from the 8-bit test image in memory to the polygons,
+    decoding included, over \res{SpeedImages} test images; PlanFormer's is the mean of its three
+    seeds. Throughput: the highest measured images per second over the test set (PlanFormer:
+    batch 1 and batches of \res{PfBatch} decoded in \res{PfWorkers} processes; Raster2Seq:
+    batch sizes \res{RsBatches}). Training time includes validation; Raster2Seq's is the
+    published time on an A6000~\cite{phung2026raster2seq}. Raster2Seq's parameters are counted
+    from the released model.}
   \label{tab:efficiency}
 \end{table}
 
 The room stage has \res{Params} million parameters and needs \res{Gflops} GFLOPs for one view,
-so \res{GflopsTta} GFLOPs per image with eight views (\cref{tab:efficiency}). On the test GPU
-(\res{TestGpu}) one image at batch 1 takes \res{PredictOneTta} ms with eight views and
-\res{PredictOneNoTta} ms with one; at batch \res{Batch} the network needs \res{PredictTta} and
-\res{PredictNoTta} ms per image. The decode adds \res{DecodeMs} ms per image in wall-clock time
-with \res{DecodeWorkers} worker processes. Raster2Seq has \res{RsParams} million parameters and
-reports a sampling time of \res{RsSamplingMs} ms per image at batch 1 on an \res{RsGpu}, its
-decoding included; the two times come from different GPUs. Each PlanFormer seed of the
-finalist trained for \res{TrainHours} of wall-clock time, against \res{RsTrainHours} hours for
-Raster2Seq on one \res{RsGpu}.
+so \res{GflopsTta} GFLOPs per image with eight views (\cref{tab:efficiency}). Both methods were
+timed end to end on one \res{SpeedGpu} with the same \res{SpeedCpus}-core CPU
+(\cref{sec:compute}). At batch 1, PlanFormer with eight views takes \res{PfLatency} ms per image
+(median \res{PfLatencyMedian}), of which the network takes \res{PfLatencyNetwork} ms and the
+decode the rest; with one view it takes \res{PfLatencyOneView} ms. Raster2Seq takes
+\res{RsLatency} ms (median \res{RsLatencyMedian}), so PlanFormer with eight views is
+\res{LatencyFactor} times \res{LatencyWord}. PlanFormer processes up to \res{PfThroughput} images
+per second, at batch \res{PfThroughputBatch}, and Raster2Seq up to \res{RsThroughput}, at batch
+\res{RsThroughputBatch}, so
+PlanFormer's throughput is \res{ThroughputFactor} times \res{ThroughputWord}. Raster2Seq's own timing
+protocol (one image, 50 timed runs) gives \res{RsMeasureTime} ms on the \res{SpeedGpu}; it reports
+\res{RsSamplingMs} ms on an \res{RsGpu}. Raster2Seq has \res{RsParams} million parameters. The
+finalist's mean training time per seed by GPU was \res{TrainHours}. Raster2Seq reports
+\res{RsTrainHours} hours on one \res{RsGpu}.

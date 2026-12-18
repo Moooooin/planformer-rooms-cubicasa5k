@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -72,6 +73,101 @@ print(json.dumps({"parameters": sum(p.numel() for p in model.parameters()),
                   "trainable_parameters": sum(p.numel() for p in model.parameters()
                                               if p.requires_grad)}))
 """
+# Speed in the official venv (research/benchmarks/speed.py): the model as eval.py builds and
+# loads it, the official generate() as predict.py and eval.py --measure_time call it. Seconds per
+# image at batch 1 and per batch (eval.py's --batch_size and the given one), from the uint8
+# test-mode image in memory to the polygons (input as poly_data.py builds it: (1 / 255) * uint8
+# [3, S, S]); then eval.py's own
+# --measure_time protocol on the first image (10 warm-ups, 50 runs, CUDA events). Its
+# torch.compile wraps forward(), which generate() never calls, so the uncompiled model is timed
+SPEED_SCRIPT = """
+import json, sys, time
+import numpy as np
+import torch
+from datasets.discrete_tokenizer import DiscreteTokenizer
+from engine import generate
+from eval import get_args_parser
+from models import build_model
+
+images_file, checkpoint, warmup, batch, out = sys.argv[1:6]
+warmup, batch = int(warmup), int(batch)
+args = get_args_parser().parse_args(sys.argv[6:])
+if args.disable_poly_refine:
+    args.with_poly_refine = False
+device = "cuda" if torch.cuda.is_available() else "cpu"
+cuda = device == "cuda"
+tokenizer = DiscreteTokenizer(args.num_bins, args.seq_len, add_cls=args.add_cls_token)
+args.vocab_size = len(tokenizer)
+model = build_model(args, train=False, tokenizer=tokenizer)
+model.to(device)
+state = torch.load(checkpoint, map_location="cpu", weights_only=False)["ema"]
+model.load_state_dict(state, strict=False)
+for param in model.parameters():
+    param.requires_grad = False
+model.eval()
+images = np.load(images_file)
+
+
+def run(rows):
+    samples = [(1 / 255) * torch.as_tensor(np.ascontiguousarray(image.transpose(2, 0, 1)))
+               for image in rows]
+    with torch.no_grad():
+        return generate(model, [x.to(device) for x in samples], semantic_rich=True,
+                        use_cache=True, per_token_sem_loss=args.per_token_sem_loss,
+                        drop_wd=args.drop_wd, poly2seq=True)
+
+
+def timed(rows):
+    if cuda:
+        torch.cuda.synchronize()
+    tick = time.perf_counter()
+    run(rows)
+    if cuda:
+        torch.cuda.synchronize()
+    return time.perf_counter() - tick
+
+
+def peak():
+    return torch.cuda.max_memory_allocated() if cuda else None
+
+
+for i in range(warmup):
+    run(images[i : i + 1])
+if cuda:
+    torch.cuda.reset_peak_memory_stats()
+batch1 = [timed(images[i : i + 1]) for i in range(len(images))]
+batch1_peak = peak()
+batched = {}
+for size in sorted({args.batch_size, batch}):
+    run(images[:size])
+    if cuda:
+        torch.cuda.reset_peak_memory_stats()
+    seconds = [timed(images[i : i + size]) for i in range(0, len(images), size)]
+    batched[size] = {"seconds": seconds, "peak_bytes": peak()}
+
+image = torch.from_numpy(images[0]).permute(2, 0, 1).unsqueeze(0).to(device) / 255.0
+official = []
+if cuda:
+    starter, ender = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    for _ in range(10):
+        _ = model.forward_inference(image)
+    with torch.no_grad():
+        for rep in range(50):
+            starter.record()
+            _ = generate(model, image, semantic_rich=args.semantic_classes > 0, use_cache=True,
+                         per_token_sem_loss=args.per_token_sem_loss, drop_wd=args.drop_wd,
+                         poly2seq=args.poly2seq)
+            ender.record()
+            torch.cuda.synchronize()
+            official.append(starter.elapsed_time(ender))
+
+with open(out, "w") as file:
+    json.dump({"torch": torch.__version__, "cuda": torch.version.cuda, "device": device,
+               "gpu": torch.cuda.get_device_name() if cuda else None,
+               "parameters": sum(p.numel() for p in model.parameters()), "images": len(images),
+               "batch1_s": batch1, "batch1_peak_bytes": batch1_peak, "batched": batched,
+               "measure_time_ms": official}, file)
+"""
 
 
 def require_research_mode():
@@ -97,6 +193,17 @@ def count_parameters():
                          cwd=R2S_DIR, check=True, capture_output=True, text=True,
                          env=os.environ | SUBPROCESS_ENV)
     return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def measure_speed(images_file, warmup, batch, out):
+    """Official model's timings on uint8 images [N, S, S, 3] in its venv (SPEED_SCRIPT), as dict."""
+    require_research_mode()
+    checkpoint = (CHECKPOINT_DIR / R2S_CHECKPOINT / "checkpoint.pth").resolve()
+    paths = [str(Path(images_file).resolve()), str(checkpoint)]
+    subprocess.run([str(R2S_PYTHON.absolute()), "-c", SPEED_SCRIPT, *paths, str(warmup),
+                    str(batch), str(Path(out).resolve()), *official_flags()],
+                   cwd=R2S_DIR, check=True, env=os.environ | SUBPROCESS_ENV)
+    return json.loads(Path(out).read_text())
 
 
 def register_weights():

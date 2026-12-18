@@ -28,14 +28,16 @@ Without make, from the repo root:
 uv run --no-sync python research/papers/planformer-arxiv/make_tables.py
 ```
 
-`make_tables.py` takes `--runs` (folder of the room run folders, default
-`data/models/planformer`) and `--figures` (output of `research/figures/rooms.py`, default
-`data/figures/rooms`), for result files synced from Colab or Drive.
+`make_tables.py` looks for completed room runs in `data/models/planformer` and
+`data/colab-downloads/runs/planformer_rooms`. Pass `--runs` to select a different source.
+It preserves available validation F1s and tuned settings when training or decode logs are
+missing. Pass `--figures` to override the default figure source, `data/figures/rooms`.
 
-**No TeX is installed on this machine right now.** Either install MacTeX
-(`brew install --cask mactex-no-gui`, then open a new shell) or upload this folder to Overleaf:
-compiler pdfLaTeX, leave out `.latexmkrc` (its `build/` output directory is for local builds),
-and for the final check uncomment `\def\PaperFinal{}` at the top of `main.tex`.
+For a local Mac preview with Tectonic, run `mkdir -p build`, then
+`tectonic --outdir build main.tex` in this folder and open `build/main.pdf`.
+The Makefile targets use latexmk and pdfLaTeX, available from MacTeX. For Overleaf, select
+pdfLaTeX, omit the local `.latexmkrc`, and uncomment `\def\PaperFinal{}` at the top of
+`main.tex` for the final check.
 
 ## Data flow
 
@@ -94,7 +96,7 @@ Never edit `generated/` or `figures/` by hand; rerun `make tables`.
    author; `make final` stops at the first one.
 3. **Result-dependent sentences exist once per outcome.** The claim sentences of the abstract,
    introduction and conclusion are in `claims.tex`, written for the three outcomes of the frozen
-   decision (superior: "outperforms"; non-inferior only: "matches within 1.0 point"; neither:
+   decision (superior: "outperforms"; non-inferior only: "meets the non-inferiority criterion"; neither:
    the gap). `make_tables.py` sets `\resDecisionCode` from `rooms_compare.json`, and
    `\ClaimSelect` prints the matching variant. Every other sentence that depends on a result
    (decision, secondary metrics, unseen layouts, ablations) is generated text from

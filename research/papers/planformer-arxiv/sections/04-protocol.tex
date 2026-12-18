@@ -32,8 +32,9 @@ Raster2Seq's released preprocessing stores doors and windows as rectangles, and 
 compares only their first two points. Against this released ground truth the released Raster2Seq
 checkpoint reaches a window and door F1 of \res{ReproWdReleased}. With the rectangles turned
 into centre lines (a conversion the preprocessing code provides but the released script switches
-off) it reaches \res{ReproWd}, which matches the published 77.8. We therefore score window and
-door F1 against centre lines and report the released variant next to it.
+off) it reaches \res{ReproWd}, reproducing the published value of 77.8 at its reported
+precision. This supports the centre-line interpretation of the published score. We score both
+methods against centre lines and report their scores against the released rectangles alongside.
 
 \subsection{Reproduction of Raster2Seq}\label{sec:reproduction}
 
@@ -55,8 +56,9 @@ own numbers.
 
 \subsection{Pre-registration}\label{sec:prereg}
 
-The protocol of the room-stage comparison was frozen on 16 December 2026, before any test score
-of PlanFormer~\cite{nosek2018preregistration}. Its primary metric is geometry Room F1 of the
+The protocol of the room-stage comparison was committed on 16 December 2026, after the
+Raster2Seq reproduction and before any PlanFormer test score~\cite{nosek2018preregistration}.
+The version history is listed in the Reproducibility Statement. Its primary metric is geometry Room F1 of the
 selected configuration against the reproduced Raster2Seq on the same 509 test images. Corner,
 Angle, Room semantic, and window and door F1 are secondary, each with its paired interval, and
 none replaces the primary metric. PlanFormer is aggregated as the mean of its three seeds, and
@@ -81,7 +83,7 @@ validation-only test of robustness to print and scan effects (\cref{sec:ablation
 The candidates are \res{Candidates} encoders, each a configuration with three seeds (42, 43
 and 44, which set initialisation and data order). Three were fixed when the protocol was
 frozen. ConvNeXt-S and the DINOv3 ConvNeXt-T were added by a second amendment, after the
-validation results of the first two encoders were known and before any test score. The
+validation results of the first two encoders were known and before any PlanFormer test score. The
 validation results of every candidate are reported in \cref{sec:ablations}. Among the candidates with three finished seeds, the
 one with the highest mean validation Room F1 (tuned decode, eight views) is the finalist.
 Within \res{Tie} point, the higher mean of the five official validation F1 scores decides. A
@@ -116,30 +118,41 @@ interval~\cite{efron1979bootstrap,davison1997bootstrap}. Before resampling, the 
 of each method must reproduce its split-level F1 to $10^{-6}$, otherwise the script stops.
 
 PlanFormer is non-inferior when the lower bound of the interval is above $-1.0$ Room F1 point,
-and superior when it is above 0. The margin of 1.0 point was set below the half-width of
-Raster2Seq's own 95\,\% building interval on this test set, so it is about the smallest
-difference that 509 images resolve. In the final analysis that half-width is \res{RsRoomHalf}
-points.
+and superior when it is above 0. The protocol fixed 1.0 point as the allowable loss before
+PlanFormer test scoring. The choice was informed by the half-width of Raster2Seq's standalone
+95\,\% building interval (about 1.1 points). Uncertainty in the comparison itself is measured
+by the paired interval of the difference.
 
 \subsection{Layout overlap}\label{sec:overlap}
 
-A lookup can solve part of the test split. For every test image we submit, as its prediction,
+We use ground truth from both sides of the comparison to audit layout similarity. For every
+test image we submit, as its prediction,
 the ground truth of each of the \res{LookupCandidates} training or validation images with the
 most similar room mask ($64\times64$ IoU) and score it with the official evaluator. A test
-layout counts as seen when the best lookup reaches a Room F1 of \res{LeakFone} or more. This
+image is flagged when the best candidate reaches a Room F1 of \res{LeakFone} or more. This
 holds for \res{SeenImages} of \res{TestImages} test images (\res{SeenPercent}\,\%), with the
-closest layout in the training split for \res{SeenTrain} and in the validation split for
-\res{SeenVal}. Because only the nearest candidates are scored, this count is a lower bound for
-an exhaustive lookup. The same test inside the test split finds \res{RepeatPairs} pairs of test
-images from different buildings with a shared layout (\res{RepeatImages} images in
-\res{RepeatGroups} groups), and these buildings form one bootstrap cluster. Both methods train
-on the official split, so seen layouts help both. The comparison is repeated on the
-\res{UnseenImages} unseen layouts.
+best-scoring candidate in training for \res{SeenTrain} and in validation for \res{SeenVal}.
+The mask shortlist can miss similar layouts. Applying the same procedure within test flags
+\res{RepeatPairs} cross-building pairs (\res{RepeatImages} images in \res{RepeatGroups}
+groups). Each connected component of linked buildings forms a bootstrap cluster. We repeat
+the comparison on the \res{UnseenImages} images unflagged against training and validation.
 
 \subsection{Compute}\label{sec:compute}
 
 Raster2Seq trains in two stages for about 35 GPU hours on one A6000. Every PlanFormer run
-records its wall-clock time per epoch. On the test GPU we measure the parameters, the forward
-FLOPs of one view (counted by PyTorch's \texttt{FlopCounterMode}), and the prediction and
-decode time per image after a warm-up. Raster2Seq's official evaluation is timed on the same
-GPU.
+records its wall-clock time per epoch. We count parameters and forward FLOPs for one view
+with PyTorch's \texttt{FlopCounterMode}.
+
+Speed was added after the test as a descriptive measurement (\texttt{speed.py}). Both methods
+run in one session on the same GPU and CPU, each in its own software environment. Both start
+from the same 8-bit test image in memory, which is Raster2Seq's official test-mode input, and
+stop at the polygons the scorer reads. Reading files and scoring lie outside the timed span, and
+no prediction made for the timing is scored. At batch 1 each method processes one image after
+another, decoding included, and we report the mean over the \res{SpeedImages} test images after
+\res{SpeedWarmup} warm-up images. PlanFormer runs the finalist's eight views and tuned decode, and
+its time is the mean of its three seeds. Raster2Seq runs its official \texttt{generate} function
+with the released checkpoint, as its prediction and timing scripts do. Throughput is measured
+separately, as images per second over the test set. PlanFormer runs at batch 1 and in its test
+pipeline, with batches of \res{PfBatch} images and decoding in \res{PfWorkers} worker processes.
+Raster2Seq runs at batch sizes \res{RsBatches}, where 10 is its evaluation batch size. For each
+method we report the highest throughput among its measured settings.

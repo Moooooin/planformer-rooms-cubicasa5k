@@ -1,4 +1,4 @@
-"""Evaluator ceiling: the official F1s of the ground truth submitted as its own prediction."""
+"""Ground-truth self-scores under the official evaluator."""
 
 import argparse
 import json
@@ -12,9 +12,8 @@ from trajanos.config import DATA_DIR
 from trajanos.models.planformer.config import ROOM_DATASET_DIR
 
 # No model is involved: the official evaluator scores each split's ground truth against itself.
-# Every ground-truth room repeats at least one vertex (17.6 % of the vertices of val and test),
-# and a repeated vertex is a corner no prediction can match twice, so Corner and Angle F1 stay
-# well below 100 for any method, the published numbers included
+# The scores depend on vertex encoding and on the evaluator's different input conversions for
+# predictions and annotations. Keep the historical artifact filename for downstream readers.
 SPLITS = ("val", "test")
 OUT = DATA_DIR / "runs" / "study_a" / "evaluator_ceiling.json"
 
@@ -45,7 +44,7 @@ def ceiling(split):
 
 
 def main():
-    """Write OUT and print the ceiling of every split."""
+    """Write OUT and print the ground-truth self-scores for each split."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=OUT)
     args = parser.parse_args()

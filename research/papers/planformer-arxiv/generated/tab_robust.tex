@@ -3,13 +3,13 @@
 \toprule
 Analysis & Images & PF & R2S & Difference [95\,\% CI] & Verdict \\
 \midrule
-All images (primary) & \multicolumn{5}{c}{\pending{test}} \\
-Unseen layouts & \multicolumn{5}{c}{\pending{test}} \\
-Overlap filter on & \multicolumn{5}{c}{\pending{test}} \\
-Room IoU 0.75 & \multicolumn{5}{c}{\pending{test}} \\
-Raster2Seq run on a GPU & \multicolumn{5}{c}{\pending{test}} \\
-One view (no TTA) & \multicolumn{5}{c}{\pending{test}} \\
-Untuned decode & \multicolumn{5}{c}{\pending{test}} \\
-Ensemble of the seeds & \multicolumn{5}{c}{\pending{test}} \\
+All images (primary) & 509 & 92.7 & 88.5 & $+4.20$ [$+3.22$, $+5.17$] & superior \\
+Unflagged by layout audit & 478 & 92.5 & 88.4 & $+4.11$ [$+3.10$, $+5.12$] & superior \\
+Overlap filter on & 509 & 91.8 & 84.3 & $+7.54$ [$+6.29$, $+8.85$] & superior \\
+Room IoU 0.75 & 509 & 86.7 & 76.9 & $+9.83$ [$+8.32$, $+11.33$] & superior \\
+Raster2Seq run on a GPU & 509 & 92.7 & 88.7 & $+4.02$ [$+3.08$, $+4.98$] & superior \\
+One view (no TTA) & 509 & 91.8 & 88.5 & $+3.27$ [$+2.30$, $+4.25$] & superior \\
+Untuned decode & 509 & 91.9 & 88.5 & $+3.43$ [$+2.41$, $+4.45$] & superior \\
+Ensemble of the seeds & \multicolumn{5}{c}{\pending{ensemble (planformer\_rooms\_ensemble.py)}} \\
 \bottomrule
 \end{tabular}

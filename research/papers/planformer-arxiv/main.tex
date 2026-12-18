@@ -25,21 +25,21 @@
 \maketitle
 
 \begin{abstract}
-Most floor plans exist only as raster images, and before a plan can be checked, edited or
-simulated its rooms have to become polygons with a type. On the CubiCasa5K benchmark the
-strongest published method, Raster2Seq, generates each room as an autoregressive sequence of
-corner tokens and trains for about 35 GPU hours. We test whether a dense model with a
-deterministic decode reaches it under an identical protocol. The room stage of PlanFormer
-predicts room-type, boundary, window, door and corner maps with a ConvNeXt-T or DINOv3 encoder
-and a UNet decoder, averages them over the eight flips and quarter turns of the input, and
+Typed room polygons support checking, editing and simulation of raster floor plans. Raster2Seq
+generates each room as an autoregressive sequence of corner tokens. We compare it with the
+room stage of PlanFormer on CubiCasa5K. The validation-selected PlanFormer configuration
+uses a \res{FinalistLabel} encoder and a UNet decoder to predict room-type, boundary, window,
+door and corner maps, averages the maps over the eight dihedral views of the input, and
 decodes them into typed room polygons and door and window segments with settings tuned on the
 validation split only. We reproduce Raster2Seq with its official code and released checkpoint
-and score both methods with the same evaluator on the same 509 test images. The comparison was
-pre-registered before any test score: one finalist chosen on validation by a rule enforced in
-code, its three seeds scored on test once, and a paired bootstrap over test buildings with a
-non-inferiority margin of 1.0 Room F1 point. \ClaimAbstract{} We also find that
-\res{SeenImages} of the 509 test layouts already occur in the training or validation split, and
-repeat the comparison on the other \res{UnseenImages}.
+and score both methods with the same annotations and evaluator on the same 509 test images.
+Before any PlanFormer test score, we recorded the validation selection rule and the paired
+building-cluster bootstrap with a non-inferiority margin of 1.0 Room F1 point. We scored the
+finalist's three seeds once each. \ClaimAbstract{} A ground-truth similarity audit flags
+\res{SeenImages} test images with high-scoring training or validation candidates. We repeat
+the comparison on the \res{UnseenImages} unflagged images. Timed end to end on the same GPU,
+decoding included, PlanFormer is \res{LatencyFactor} times \res{LatencyWord} than Raster2Seq
+at batch 1.
 \end{abstract}
 
 \input{sections/01-introduction}
