@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Official Raster2Seq checkout, its own venv, our patches and the pinned checkpoint (idempotent).
+# Official Raster2Seq checkout, our patches, its own venv and the pinned checkpoint (idempotent).
 # Usage: bash research/baselines/setup_raster2seq.sh   (macOS: CPU/MPS torch, Colab: CUDA torch)
+# R2S_EVAL_ONLY=1: checkout and patches only, all that the official evaluator needs
+# (research/benchmarks/floorplan_eval.py); the venv and checkpoint serve the reproduction only
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -25,14 +27,6 @@ if [ ! -f "$R2S_DIR/eval.py" ]; then
     git -C "$R2S_DIR" checkout --quiet "$R2S_COMMIT"
 fi
 
-# Separate venv, so the project lock stays clean; the repo goes on its path for raster2seq.py
-command -v uv > /dev/null || pip install --quiet uv
-[ -x "$R2S_DIR/.venv/bin/python" ] || uv venv --quiet --python "$PYTHON_VERSION" "$R2S_DIR/.venv"
-PY="$R2S_DIR/.venv/bin/python"
-uv pip install --quiet --python "$PY" $PACKAGES
-SITE="$("$PY" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")"
-printf '%s\n%s\n' "$REPO" "$REPO/src" > "$SITE/trajanos.pth"
-
 # Patches, applied once (a reverse dry run succeeds -> already applied)
 DIFF="$R2S_DIR/.trajanos_patches.diff"
 awk '/^```diff$/ {on = 1; next} /^```$/ {on = 0} on' "$PATCHES" > "$DIFF"
@@ -42,6 +36,18 @@ else
     patch -d "$R2S_DIR" -p1 --forward --silent < "$DIFF"
     echo "patches applied"
 fi
+if [ "${R2S_EVAL_ONLY:-0}" = "1" ]; then
+    echo "raster2seq evaluator ready (checkout and patches; no venv or checkpoint)"
+    exit 0
+fi
+
+# Separate venv, so the project lock stays clean; the repo goes on its path for raster2seq.py
+command -v uv > /dev/null || pip install --quiet uv
+[ -x "$R2S_DIR/.venv/bin/python" ] || uv venv --quiet --python "$PYTHON_VERSION" "$R2S_DIR/.venv"
+PY="$R2S_DIR/.venv/bin/python"
+uv pip install --quiet --python "$PY" $PACKAGES
+SITE="$("$PY" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")"
+printf '%s\n%s\n' "$REPO" "$REPO/src" > "$SITE/trajanos.pth"
 
 # Checkpoint at the pinned revision into checkpoints/ (skips files already there)
 "$PY" - "$HF_REPO" "$HF_REVISION" "$CHECKPOINT" "$R2S_DIR/checkpoints" << 'EOF'
