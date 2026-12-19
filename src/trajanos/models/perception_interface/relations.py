@@ -126,3 +126,29 @@ def candidate_recall(graph, stations, targets, labels):
     # Fast: vectorised comparisons on [m, C_MAX]
     # Test: TU-PI-10, TR-PI-01, TV-PI-01
     raise NotImplementedError
+
+
+def room_stamps(graph):
+    """Stamp arrays and "names" edges: texts read as a room area, linked to their room candidate."""
+    # TODO PI-18 (M2): Room stamps from texts (contracts.md section 7, decided with INT-02)
+    # How: a stamp = a text whose top-K strings parse with core.notation.parse_area_text; the
+    # How:   name is the text line stacked above it (same angle, within one text height)
+    # How: stamp_text = index of the area text; stamp_area_m2 / stamp_area_logp from the parse
+    # How:   (float64 here; the check re-reads the exact strings)
+    # How: "names" edge stamp -> room candidate whose ring contains the stamp anchor; no room ->
+    # How:   no edge (a missing room for VER-21); two stamps in one room keep both edges (split)
+    # Fast: one shapely STRtree query of all anchors against the room rings
+    # Test: TU-PI-25
+    raise NotImplementedError
+
+
+def opening_sizes(graph):
+    """"sizes" edges from stacked opening texts ("88,5/201", "1,01/1,385") to their opening."""
+    # TODO PI-19 (M2): Opening sizes from stacked texts
+    # How: texts whose strings parse with core.notation.parse_opening_stack; edge to the nearest
+    # How:   opening candidate the text box faces (normal distance <= 2 text heights)
+    # How: width alternatives become value alternatives of the opening width in the
+    # How:   reconstruction (the latent-reading model of ADR-008); heights go to the opening attrs
+    # Fast: vectorised distances texts x openings
+    # Test: TU-PI-26
+    raise NotImplementedError

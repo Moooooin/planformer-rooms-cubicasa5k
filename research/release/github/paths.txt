@@ -26,6 +26,7 @@ research/experiments/cubicasa_overlap.py
 research/experiments/evaluator_ceiling.py
 research/experiments/planformer_rooms.py
 research/experiments/planformer_rooms_ensemble.py
+research/experiments/study_a_area.py
 research/experiments/study_a_finalist.py
 research/experiments/study_a_rooms.py
 research/experiments/study_a_val.py
@@ -91,5 +92,6 @@ tests/unit/research/test_baselines_raster2seq.py
 tests/unit/research/test_floorplan_eval.py
 tests/unit/research/test_release_github.py
 tests/unit/research/test_release_huggingface.py
+tests/unit/research/test_study_a_area.py
 tests/unit/research/test_study_a_rooms.py
 uv.lock

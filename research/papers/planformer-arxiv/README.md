@@ -51,6 +51,7 @@ research/experiments/planformer_rooms.py ─► run folders <experiment>-s<seed>
 research/experiments/study_a_finalist.py ─► research/studies/study_a_finalist.json (committed)
 planformer_rooms.py --test (finalist seeds only, once) ─► test.json, predictions_test*.json
 research/experiments/study_a_rooms.py ─► data/runs/study_a/rooms_compare.json
+research/experiments/study_a_area.py ─► data/runs/study_a/rooms_area.json (exploratory)
 research/figures/rooms.py ─► data/figures/rooms/*.pdf
 
 all of the above ─► make_tables.py ─► generated/numbers.tex, generated/tab_*.tex, figures/*.pdf
@@ -63,6 +64,7 @@ main.tex + preamble.tex + claims.tex + sections/ + generated/ + figures/ ─► 
 | `research/studies/study_a_finalist.json` | finalist, its val means, which run folders are its seeds |
 | run folders: `result.json`, `decode.json`, `metrics.jsonl`, `test.json` | val table (candidates and variants), decode table, training hours, released window and door F1 |
 | `data/runs/study_a/cubicasa_overlap.json` | seen and repeated layouts |
+| `data/runs/study_a/rooms_area.json` | room-area errors and the frame's resolution floor (exploratory, section 7) |
 | `data/runs/raster2seq/eval_test_all_{cpu,cuda}/reproduction.json` | reproduced Raster2Seq numbers; its evaluation time on the test GPU |
 | `data/figures/rooms/` | `study_a_test`, `study_a_differences`, `study_a_examples`, `<finalist seed 42>/val_curves` |
 

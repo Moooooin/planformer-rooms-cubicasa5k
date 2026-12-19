@@ -744,3 +744,17 @@ def scan_augment(image, labels, targets, generator):
     # Fast: runs in the workers on the native raster before views are cut
     # Test: TU-PF-13
     raise NotImplementedError
+
+
+def divider_targets(truth, shape):
+    """Boundary targets with own classes for room dividers without a wall and glass partitions."""
+    # TODO PF-38 (M2): Divider and glass-partition classes (Study A errors: merged open plans)
+    # How: from the generator truth (GEN-29): virtual walls (dash-dot zone lines) and partitions
+    # How:   thinner than WALL_MIN_MM drawn as single lines -> two extra boundary channels
+    # How: rooms on both sides stay separate rooms in the room targets (the Study A finding: one
+    # How:   merged polygon for living room, kitchenette and hall)
+    # How: decode: a divider channel splits rooms like the boundary map; its rooms carry the flag
+    # How:   so the review shows them as proposals (ADR-018)
+    # Fast: drawn with the wall targets in the same cv2 pass
+    # Test: TU-PF-82
+    raise NotImplementedError

@@ -17,6 +17,7 @@ from research.benchmarks import published
 from research.benchmarks.speed import R2S_PREDICTIONS as SPEED_PREDICTIONS
 from research.benchmarks.speed import length_fit, raw_file
 from research.experiments.planformer_rooms import FINALIST, OFFICIAL
+from research.experiments.study_a_area import OUT as AREA_OUT
 from research.experiments.study_a_finalist import CANDIDATES, TIE
 from research.experiments.study_a_rooms import (
     BOOT_N,
@@ -38,6 +39,7 @@ GENERATED = PAPER_DIR / "generated"
 FIGURES = PAPER_DIR / "figures"
 COMPARE = REPO / OUT  # study_a_rooms.py: the finalist's tested seeds against Raster2Seq
 OVERLAP_FILE = REPO / OVERLAP  # cubicasa_overlap.py: test layouts seen in train or val
+AREA_FILE = REPO / AREA_OUT  # study_a_area.py: room-area errors (exploratory, after the test)
 SELF_SCORE_FILE = REPO / "data" / "runs" / "study_a" / "evaluator_ceiling.json"  # Ground truth
 # scored as its own prediction (research/experiments/evaluator_ceiling.py), no model involved
 R2S_CPU = REPO / R2S_EVAL / "reproduction.json"  # raster2seq.py: reproduction on the local CPU
@@ -100,6 +102,7 @@ NO_FINALIST = "finalist (study\\_a\\_finalist.py)"
 NO_GPU = "Raster2Seq reproduction on a GPU (raster2seq.py)"
 NO_SPEED = "speed of both methods on one GPU (speed.py)"
 NO_LENGTHS = "Raster2Seq times and test predictions of equal length"
+NO_AREA = "room areas (study\\_a\\_area.py)"
 
 
 def read(path):
@@ -313,7 +316,7 @@ def layout_groups(pairs):
 
 
 def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, self_scores=None,
-            speed=None, lengths=None):
+            speed=None, lengths=None, area=None):
     """Macro name (letters only, prefixed res in TeX) -> TeX value or pending marker."""
     m = {}
 
@@ -546,6 +549,24 @@ def numbers(compare, overlap, finalist, repro, r2s_gpu, val, released, self_scor
     m["RsProtocolLength"] = str(lengths["protocol"]) if lengths else no_fit
     m["RsMedianLength"] = f"{lengths['median']:.0f}" if lengths else no_fit
     m["RsProtocolShare"] = f"{100 * lengths['share_shorter']:.0f}" if lengths else no_fit
+
+    # Room areas (study_a_area.py): exploratory, computed after the test pass; PlanFormer as the
+    # mean of the seeds, percent of rooms or plans, paired differences in percentage points
+    no_area = pending(NO_AREA)
+    stems = {"Found": "found", "Median": "median_error", "RoomsThree": "rooms_within_target",
+             "PlansUnion": "plans_union_within_target", "PlansAll": "plans_all_within_target"}
+    for stem, k in stems.items():
+        m[f"AreaPf{stem}"] = score(100 * area["planformer"][k]["mean"]) if area else no_area
+        m[f"AreaRs{stem}"] = score(100 * area["raster2seq"][k]) if area else no_area
+    m["AreaGtRooms"] = f"{area['raster2seq']['gt_rooms']:,.0f}" if area else no_area
+    for stem, k in (("Rooms", "rooms_within_target"), ("Median", "median_error")):
+        row = area["paired"][k] if area else None
+        m[f"AreaDiff{stem}"] = signed(100 * row["difference"]) if area else no_area
+        m[f"AreaDiff{stem}Low"] = signed(100 * row["difference_ci95"][0]) if area else no_area
+        m[f"AreaDiff{stem}High"] = signed(100 * row["difference_ci95"][1]) if area else no_area
+    floor = area["resolution_floor"]["0.5"] if area else None
+    m["AreaFloorHalf"] = score(100 * floor["over_target"]) if area else no_area
+    m["AreaFloorHalfMedian"] = score(100 * floor["median_change"]) if area else no_area
     return m
 
 
@@ -798,11 +819,12 @@ if __name__ == "__main__":
     GENERATED.mkdir(exist_ok=True)
     lengths = length_fit(read(R2S_SPEED_FILE), read(R2S_PREDICTIONS))
     macros = numbers(compare, overlap, finalist, repro, r2s_gpu, val, released,
-                     read(SELF_SCORE_FILE), speed, lengths)
+                     read(SELF_SCORE_FILE), speed, lengths, read(AREA_FILE))
     write("numbers", [f"\\newcommand\\res{k}{{{v}}}" for k, v in macros.items()],
           ["rooms_compare.json", "cubicasa_overlap.json", "study_a_finalist.json",
            "reproduction.json", "evaluator_ceiling.json", "speed.json",
-           "speed_raster2seq.json", "Raster2Seq predictions.json", "run folders"])
+           "speed_raster2seq.json", "Raster2Seq predictions.json", "rooms_area.json",
+           "run folders"])
     write("tab_main", main_table(compare, repro, released),
           ["rooms_compare.json", "reproduction.json", "test.json"])
     write("tab_published", published_table(compare, repro),

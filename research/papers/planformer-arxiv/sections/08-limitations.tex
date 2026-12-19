@@ -35,8 +35,10 @@ trained on it carry its non-commercial and share-alike terms, and we register th
 only. The Raster2Seq checkpoint is CC BY-NC 4.0 and its code MIT.
 
 \paragraph{Scope.} The study covers one dataset, one $256\times256$ frame and the room stage
-alone. Raster2Seq's optional refinement with a vision-language model and a Raster2Seq retrained
-under our budget are not part of it. The ten decode settings are tuned on 503 validation images
-from the same distribution as the test split, so the tuned values may not transfer to other
-drawing styles. Checkpoints are selected per epoch with a stand-in for the official scorer. And
-the training times of the two methods come from different GPUs.
+alone. Neither Room F1 nor the exploratory area figures of \cref{sec:analysis} measure metric
+room areas, because both are computed in pixels of this frame. Raster2Seq's optional refinement
+with a vision-language model and a Raster2Seq retrained under our budget are not part of it. The
+ten decode settings are tuned on 503 validation images from the same distribution as the test
+split, so the tuned values may not transfer to other drawing styles. Checkpoints are selected
+per epoch with a stand-in for the official scorer. And the training times of the two methods
+come from different GPUs.

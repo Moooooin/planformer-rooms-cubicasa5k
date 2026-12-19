@@ -347,6 +347,15 @@ ROOM_TUNE = {
 }
 ROOM_TUNE_PASSES = 2  # Coordinate-search passes over ROOM_TUNE
 
+# TODO PF-41 (M2): Product recipe from Study A on licence-clean data (plan 4.0)
+# How: entries "product_rooms" (+ seeds) with the Study A finalist settings: DINOv3 ConvNeXt-T,
+# How:   boundary map on, eight-view averaging, print and scan effects always on, EMA, AdamW
+# How: data: generator sheets at 150-300 dpi in tiles plus redacted office plans of training
+# How:   cases (validation/README.md split); never CubiCasa5K or Raster2Seq: the registry gives
+# How:   the weights licence class "product" only then (ADR-011)
+# How: selection on validation only; real validation cases report per case (TV-PF)
+# Test: TU-PF-85
+
 # Experiments: name -> overrides of the settings above, applied once at import; a run picks its
 # entry by TRAJANOS_EXPERIMENT and its replicate by TRAJANOS_SEED. Settings change only through a
 # commit of this table; matched controls and budgets are listed in the experiment protocol

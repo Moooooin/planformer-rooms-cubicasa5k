@@ -673,3 +673,16 @@ def to_graph(parts, sheet, source):
     # Fast: one KD-tree query per geometric edge type
     # Test: TU-PF-41
     raise NotImplementedError
+
+
+def door_parts(dense, opening_seg):
+    """Hinge end and swing side per door candidate from the opening head's maps."""
+    # TODO PF-39 (M2): Door hinge and swing head (openings as parts, ADR-019)
+    # How: two extra dense channels: hinge heatmap (at the hinge jamb) and swing side (signed
+    # How:   map of the leaf's quarter disc), targets from the generator truth (GEN-30)
+    # How: per door segment: hinge = the end with the higher heatmap peak; opening_swing = sign of
+    # How:   the mean swing map on the left minus the right half-disc; low margin -> 0 (unknown)
+    # How: windows keep 0; widths never come from here but from opening_sizes (PI-19)
+    # Fast: two map samples per door, vectorised over doors
+    # Test: TU-PF-83
+    raise NotImplementedError

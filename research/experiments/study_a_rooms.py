@@ -77,12 +77,17 @@ def clusters(records, pairs):
     return merged
 
 
-def paired(pr_pf, pr_r2s, group, generator):
-    """Per official metric: both point values, seed spread and paired cluster-bootstrap CIs."""
+def cluster_weights(group, generator):
+    """Bootstrap weights [BOOT_N, I] of the images: each replicate resamples their clusters."""
     _, group = np.unique(group, return_inverse=True)  # Clusters present in this image set
     count = group.max() + 1
     draws = generator.multinomial(count, np.full(count, 1 / count), size=BOOT_N)  # [R, B]
-    weights = draws[:, group].astype(float)  # [R, I]
+    return draws[:, group].astype(float)  # [R, I]
+
+
+def paired(pr_pf, pr_r2s, group, generator):
+    """Per official metric: both point values, seed spread and paired cluster-bootstrap CIs."""
+    weights = cluster_weights(group, generator)
     ones = np.ones((1, len(group)))
     boot_r2s = f1(pr_r2s, weights)
     boot_pf = np.mean([f1(pr, weights) for pr in pr_pf], axis=0)  # Mean of seeds per replicate

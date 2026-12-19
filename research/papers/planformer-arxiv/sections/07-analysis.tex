@@ -65,3 +65,23 @@ same evaluation gives \res{ReproGpuRoom} (\res{ReproDeviceDelta} points against 
 But whether the compiled operator explains the remaining gap is not verified. The paired comparison
 sets PlanFormer against the reproduced predictions, so the gap to the published value does not
 enter the difference.
+
+\paragraph{Room areas (exploratory).} Room F1 counts a room as found at an IoU above 0.5, so it
+says little about how exact the room's area is. After the single test pass, we therefore measured
+the relative area error of every ground-truth room matched at this threshold (one to one by
+polygon IoU, PlanFormer as the mean of its seeds, \texttt{study\_a\_area.py}). This analysis was
+not pre-registered. PlanFormer finds \res{AreaPfFound}\,\% of the \res{AreaGtRooms}
+ground-truth rooms and Raster2Seq \res{AreaRsFound}\,\%. The found rooms have a median area error
+of \res{AreaPfMedian}\,\% against \res{AreaRsMedian}\,\% (paired difference \res{AreaDiffMedian}
+points, 95\,\% interval \res{AreaDiffMedianLow} to \res{AreaDiffMedianHigh}). Over all
+ground-truth rooms, \res{AreaPfRoomsThree}\,\% are found and within 3\,\% of the annotated area
+against \res{AreaRsRoomsThree}\,\% (paired difference \res{AreaDiffRooms} points, 95\,\% interval
+\res{AreaDiffRoomsLow} to \res{AreaDiffRoomsHigh}). The total room area of a plan is within
+3\,\% on \res{AreaPfPlansUnion}\,\% of the test plans (Raster2Seq \res{AreaRsPlansUnion}\,\%).
+But every room of a plan is found and within 3\,\% on only \res{AreaPfPlansAll}\,\% of them
+(Raster2Seq \res{AreaRsPlansAll}\,\%). Part of this is the frame itself. Offsetting an annotated
+room outward by half a pixel changes its area by more than 3\,\% for \res{AreaFloorHalf}\,\% of
+the test rooms (median \res{AreaFloorHalfMedian}\,\%). So for most rooms, 3\,\% of the area is
+less than half a pixel of boundary in the $256\times256$ frame, for the annotations as much as
+for both methods. Exact room areas need the drawing at full resolution and the plan's own
+dimensions.
